@@ -98,6 +98,19 @@ type RunResult struct {
 	AIErrors      int // subset of AICalls that returned an error
 }
 
+// itemGUID is the guid half of an item's (feed_name, guid) key in seedctl's
+// items db. some feeds (notably TrackerA/tracker-a.example) omit <guid>
+// entirely; an empty guid would collapse every item from that feed into a
+// single row, so fall back to <link>, which TrackerA exposes as a unique
+// per-item d.php?r=<hash> URL. every request that addresses an items row
+// (the upsert and the meta update) must derive the key through here.
+func itemGUID(it feed.Item) string {
+	if it.GUID != "" {
+		return it.GUID
+	}
+	return it.Link
+}
+
 // Run executes one tick: poll every feed, match items, ask seedctl, and post
 // new .torrent bytes. Returns a non-nil error only for configuration errors;
 // per-feed / per-item failures are logged and counted into Errors but do not
@@ -197,17 +210,9 @@ func Run(ctx context.Context, cfg Config, hc *http.Client) (RunResult, error) {
 				matchedRuleName = rule.Name
 			}
 			hashFromFeed, _ := feed.ExtractHash(it)
-			// some feeds (notably TrackerA/tracker-a.example) omit <guid> entirely; the
-			// items db PK is (feed_name, guid), so an empty guid collapses every
-			// item from that feed into a single row. fall back to <link>, which
-			// TrackerA exposes as a unique per-item d.php?r=<hash> URL.
-			itemGUID := it.GUID
-			if itemGUID == "" {
-				itemGUID = it.Link
-			}
 			records = append(records, api.ItemRecord{
 				FeedName:    feedLabel,
-				GUID:        itemGUID,
+				GUID:        itemGUID(it),
 				Title:       it.Title,
 				Link:        it.Link,
 				InfoHash:    hashFromFeed,
@@ -413,7 +418,7 @@ func processItem(ctx context.Context, cfg Config, hc *http.Client, feedLabel, fe
 	// row from the rss upsert tick.
 	if md, perr := torrent.Parse(torrentBytes); perr == nil {
 		if merr := postItemMeta(ctx, hc, cfg.SeedctlURL, api.ItemMetaRequest{
-			FeedName: feedLabel, GUID: it.GUID, InfoHash: hash,
+			FeedName: feedLabel, GUID: itemGUID(it), InfoHash: hash,
 			TotalBytes: md.TotalBytes, FileCount: md.FileCount, DirCount: md.DirCount(),
 		}); merr != nil {
 			slog.Warn("post_item_meta_failed", "title", it.Title, "hash", hash, "err", merr)

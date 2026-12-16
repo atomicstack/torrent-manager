@@ -114,6 +114,111 @@ func TestRun_PostItemMeta_RowExistsBeforeMetaUpdate(t *testing.T) {
 		"items meta-update arrived BEFORE the items upsert — the UPDATE will hit zero rows and the row stays meta-less")
 }
 
+// TestRun_PostItemMeta_GuidlessFeedUsesLinkKey pins that the meta-update for
+// an item from a feed with no <guid> (TrackerA-style: only a unique per-item
+// <link>) is keyed exactly like the items upsert row — i.e. guid falls back
+// to <link> in both places. before the fix the upsert used the link but the
+// meta call sent the raw empty guid, seedctl answered 400 "feed_name and guid
+// required", and every auto-enqueue from such a feed stayed meta-less.
+func TestRun_PostItemMeta_GuidlessFeedUsesLinkKey(t *testing.T) {
+	info := metainfo.Info{
+		PieceLength: 16384,
+		Pieces:      make([]byte, 20),
+		Name:        "Severance.S02E01.1080p.WEB-DL.mkv",
+		Length:      123_456_789,
+	}
+	infoBytes, err := bencode.Marshal(info)
+	require.NoError(t, err)
+	torrentBytes, err := bencode.Marshal(metainfo.MetaInfo{InfoBytes: infoBytes})
+	require.NoError(t, err)
+
+	const hash = "aabbccddeeff00112233445566778899aabbccdd"
+	var feedSrvURL string
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/d.php" {
+			w.Header().Set("Content-Type", "application/x-bittorrent")
+			_, _ = w.Write(torrentBytes)
+			return
+		}
+		// TrackerA shape: no <guid> and no <enclosure> — the unique per-item
+		// <link> is both the identity and the torrent download url.
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>t</title>
+<item>
+  <title>Severance.S02E01.1080p.WEB-DL.DDP5.1.H.264-GROUP</title>
+  <link>` + feedSrvURL + `/d.php?r=` + hash + `</link>
+</item>
+</channel></rss>`))
+	}))
+	defer feedSrv.Close()
+	feedSrvURL = feedSrv.URL
+
+	type key struct{ feed, guid string }
+	var (
+		mu       sync.Mutex
+		upserted = map[key]bool{}
+		metas    []api.ItemMetaRequest
+		metaOK   int
+	)
+	seedctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/torrents/"):
+			http.Error(w, "nf", 404)
+		case r.Method == "POST" && r.URL.Path == "/v1/torrents":
+			_, _ = w.Write([]byte(`{"info_hash":"AABBCCDDEEFF00112233445566778899AABBCCDD","added":true}`))
+		case r.Method == "POST" && r.URL.Path == "/v1/items":
+			zr, err := gzip.NewReader(r.Body)
+			require.NoError(t, err)
+			var req api.ItemsUpsertRequest
+			require.NoError(t, json.NewDecoder(zr).Decode(&req))
+			mu.Lock()
+			for _, it := range req.Items {
+				upserted[key{it.FeedName, it.GUID}] = true
+			}
+			mu.Unlock()
+			w.WriteHeader(200)
+		case r.Method == "POST" && r.URL.Path == "/v1/items/meta":
+			var req api.ItemMetaRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			mu.Lock()
+			defer mu.Unlock()
+			metas = append(metas, req)
+			// mirror seedctl's setItemMeta validation.
+			if req.FeedName == "" || req.GUID == "" {
+				http.Error(w, "feed_name and guid required", 400)
+				return
+			}
+			metaOK++
+			w.WriteHeader(204)
+		default:
+			http.Error(w, "bad", 400)
+		}
+	}))
+	defer seedctl.Close()
+
+	cfg := Config{
+		SeedctlURL: seedctl.URL,
+		Feeds:      []Feed{{Name: "TrackerA (TV)", URL: feedSrv.URL}},
+		Roots:      Roots{TV: "/tv-root"},
+		Shows: []feed.ShowRule{
+			{Name: "severance", Regex: regexp.MustCompile(`(?i)Severance.*1080p`), Category: "tv", Directory: "severance"},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := Run(ctx, cfg, &http.Client{})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Added, "expected the matched item to be enqueued")
+	require.Len(t, metas, 1, "post_item_meta should have been called once")
+	assert.Equal(t, feedSrvURL+"/d.php?r="+hash, metas[0].GUID,
+		"meta guid must fall back to <link> like the items upsert does")
+	assert.True(t, upserted[key{metas[0].FeedName, metas[0].GUID}],
+		"meta request must target a row that the items upsert created")
+	assert.Equal(t, 1, metaOK, "seedctl should accept the meta update")
+}
+
 // TestRun_HappyPath builds a fake rss server and a fake seedctl, points Run()
 // at them, and asserts: matched item is POSTed, unmatched is skipped, dedup
 // short-circuit on 200 from GET /v1/torrents/{hash}.
