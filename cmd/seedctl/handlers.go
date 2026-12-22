@@ -21,6 +21,8 @@ import (
 )
 
 type rtorrentClient interface {
+	Transfers() ([]api.Transfer, error)
+	SetRunning(hash string, running bool) error
 	Ping() (string, error)
 	LoadTorrent(bytes []byte, knownHash, saveDir string) (string, error)
 	GetStatus(hash string) (api.TorrentStatus, error)
@@ -53,18 +55,28 @@ func newHandlerWithHub(c rtorrentClient, items *itemsdb.DB, restartCh chan<- str
 	mux := http.NewServeMux()
 	h := &handler{c: c, items: items, restartCh: restartCh, roots: roots, hub: hub}
 	mux.HandleFunc("GET /healthz", h.healthz)
+	h.registerRemote(mux)
 	mux.HandleFunc("GET /v1/torrents", h.listTorrents)
 	mux.HandleFunc("GET /v1/torrents/{hash}", h.getTorrent)
 	mux.HandleFunc("POST /v1/torrents", h.postTorrent)
 	mux.HandleFunc("POST /v1/items", h.upsertItems)
 	mux.HandleFunc("POST /v1/items/meta", h.setItemMeta)
-	mux.HandleFunc("GET /v1/items", h.listItems)
 	mux.HandleFunc("GET /v1/items/export", h.exportItems)
-	mux.HandleFunc("GET /v1/dirs", h.listDirs)
 	mux.HandleFunc("GET /v1/completions/stream", h.completionStream)
 	mux.HandleFunc("POST /v1/completions/ack", h.completionAck)
 	mux.HandleFunc("POST /v1/admin/restart", h.adminRestart)
-	return mux
+	phone := http.NewServeMux()
+	h.registerRemote(phone)
+	phone.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable to device certificates", http.StatusForbidden)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPhone(r) {
+			phone.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (h *handler) listTorrents(w http.ResponseWriter, _ *http.Request) {
@@ -252,8 +264,15 @@ func (h *handler) listItems(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 		return
 	}
+	records := itemRowsToRecords(rows)
+	if isPhone(r) {
+		// GUIDs can fall back to tracker URLs, including passkeys.
+		for i := range records {
+			records[i].Link, records[i].GUID = "", ""
+		}
+	}
 	writeJSON(w, http.StatusOK, api.ItemsListResponse{
-		Items: itemRowsToRecords(rows),
+		Items: records,
 		Total: total,
 	})
 }
@@ -290,7 +309,7 @@ func (h *handler) listDirs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sub := r.URL.Query().Get("sub"); sub != "" {
-		if !validSubdir(sub) {
+		if !validSubdir(sub) || (isPhone(r) && !existingSubdir(path, sub)) {
 			http.Error(w, "bad sub", http.StatusBadRequest)
 			return
 		}

@@ -26,3 +26,9 @@
 *.test
 *.out
 coverage.*
+
+# iOS development and device pairing
+xcuserdata/
+DerivedData/
+*.p12
+*.seedctl

@@ -7,7 +7,8 @@ automated rss → rtorrent pipeline. a k3s CronJob polls a private tracker's rss
 
 ## components
 
-- `cmd/seedctl/` — long-lived mtls http server on the seed host. proxies a narrow API (`POST /v1/torrents`, `GET /v1/torrents/{hash}`, `GET /healthz`) into rtorrent's xmlrpc-over-scgi.
+- `cmd/seedctl/` — mTLS server on the seed host. proxies the torrent, transfer and feed APIs to rTorrent and the items database.
+- [seed remote for iOS](ios/README.md) — view rates and progress, start and stop transfers, add .torrent files and search RSS history. uses a separate device certificate.
 - `cmd/tmgr/` — one-shot CronJob binary. polls feeds, matches, dedups via seedctl, enqueues new items.
 - `cmd/tmnotify/` — long-running k3s deployment. follows seedctl's completion stream (`GET /v1/completions/stream`, sse over mtls) and publishes a "download complete" message to an mqtt broker (e.g. home assistant) for every enqueued torrent that finishes.
 - `internal/{api,rtorrent,feed,tlsx}/` — shared packages.
@@ -25,6 +26,8 @@ make certs SEEDCTL_HOST=tiny.example.com    # must match what the cluster will d
 ```
 
 (this populates `./certs/{ca.crt,server.crt,server.key,client.crt,client.key}` — all gitignored.)
+
+new server certificates last one year. renew before expiry with `./scripts/make-certs.sh tiny.example.com --renew-server`, install the updated `server.crt` and restart seedctl. the CA and client credentials stay the same.
 
 ### 2. deploy seedctl on the seed host
 
@@ -168,7 +171,7 @@ kubectl --kubeconfig ~/.kube/rpi-sandbox.yaml -n torrent-manager edit cm tmgr-wa
 ## troubleshooting
 
 - **cronjob 503 from seedctl** → rtorrent isn't reachable on `127.0.0.1:5059`. on the seed host: `tmux attach -t seedctl` and check seedctl's slog output; verify `ss -tlnp | grep 5059` shows rtorrent.
-- **cronjob TLS handshake errors** → cert mismatch. confirm the `seedctl_url` hostname matches the server cert's SAN. regenerate with `make certs SEEDCTL_HOST=<correct-name>` and redeploy.
+- **cronjob TLS handshake errors** → cert mismatch. confirm the `seedctl_url` hostname matches the server cert's SAN. renew the server certificate with `./scripts/make-certs.sh <correct-name> --renew-server` and redeploy it.
 - **no torrents enqueued** → check the regex. trigger a one-off pod (`kubectl create job --from=cronjob/tmgr tmgr-debug`) and watch the slog "match" lines.
 - **rtorrent rejected a `.torrent`** → seedctl returns 422. logs include the cert CN, request path, and the rtorrent fault string.
 

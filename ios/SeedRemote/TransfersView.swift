@@ -1,0 +1,155 @@
+import SwiftUI
+
+func bytes(_ value: Int64) -> String {
+    value == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+}
+
+struct TransfersView: View {
+    let client: Client
+    @Environment(\.scenePhase) private var phase
+    @State private var snapshot: Snapshot?
+    @State private var search = ""
+    @State private var filter = "all"
+    @State private var error: String?
+    @State private var pending: String?
+    @State private var importing = false
+    @State private var revision = 0
+
+    private var rows: [Transfer] { snapshot?.transfers ?? [] }
+    private var visible: [Transfer] {
+        rows.filter {
+            (filter == "all" || filter == $0.status) &&
+            (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+        }.sorted { lhs, rhs in
+            if lhs.running != rhs.running { return lhs.running }
+            if lhs.complete != rhs.complete { return !lhs.complete }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Button("retry") { Task { await refresh() } }
+                    }
+                }
+                if let snapshot {
+                    Section {
+                        HStack {
+                            metric("down", value: rows.reduce(0) { $0 + $1.down }, icon: "arrow.down", color: .indigo)
+                            Divider()
+                            metric("up", value: rows.reduce(0) { $0 + $1.up }, icon: "arrow.up", color: .teal)
+                        }.padding(.vertical, 6)
+                    } header: {
+                        Text("\(snapshot.transfers.count) transfers · \(client.server.host ?? "")")
+                            .textCase(nil)
+                    }
+                    Section {
+                        let results = visible
+                        if results.isEmpty {
+                            ContentUnavailableView("no transfers", systemImage: "tray",
+                                description: Text(rows.isEmpty ? "tap + to add a .torrent file." : "try another filter or search."))
+                        }
+                        ForEach(results) { transfer in
+                            NavigationLink(value: transfer.hash) { TransferRow(item: transfer) }
+                        }
+                    } header: {
+                        Menu {
+                            Picker("status", selection: $filter) {
+                                ForEach(["all", "downloading", "seeding", "stopped"], id: \.self) { Text($0) }
+                            }
+                        } label: { Label(filter, systemImage: "line.3.horizontal.decrease.circle") }
+                            .textCase(nil)
+                    }
+                } else if error == nil { ProgressView("loading transfers…") }
+            }
+            .navigationTitle("transfers")
+            .navigationDestination(for: String.self) { hash in
+                if let item = rows.first(where: { $0.hash == hash }) {
+                    Form {
+                        TransferRow(item: item)
+                        LabeledContent("completed", value: "\(bytes(item.completed)) of \(bytes(item.size))")
+                        Section("directory") { Text(item.directory).textSelection(.enabled) }
+                        Section("info hash") { Text(hash).font(.footnote.monospaced()).textSelection(.enabled) }
+                        if let error { Text(error).foregroundStyle(.orange) }
+                        Button {
+                            Task { await toggle(item) }
+                        } label: {
+                            Label(item.running ? "stop transfer" : "start transfer",
+                                  systemImage: item.running ? "stop.fill" : "play.fill")
+                        }.disabled(pending != nil)
+                    }.navigationTitle("transfer").navigationBarTitleDisplayMode(.inline)
+                } else { ContentUnavailableView("transfer no longer listed", systemImage: "tray") }
+            }
+            .searchable(text: $search, prompt: "search transfers")
+            .toolbar {
+                Button("add torrent", systemImage: "plus") { importing = true }.disabled(snapshot == nil)
+            }
+            .sheet(isPresented: $importing, onDismiss: { Task { await refresh() } }) {
+                ImportView(client: client, roots: snapshot?.roots ?? [])
+            }
+            .refreshable { await refresh() }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                if !importing && pending == nil { await refresh() }
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+    }
+
+    private func metric(_ label: String, value: Int64, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(label, systemImage: icon).foregroundStyle(color).font(.subheadline.bold())
+            Text(bytes(value) + "/s").font(.title3.bold().monospacedDigit()).minimumScaleFactor(0.7)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func refresh() async {
+        revision += 1
+        let current = revision
+        do {
+            let update = try await client.snapshot()
+            guard current == revision, !Task.isCancelled else { return }
+            snapshot = update
+            error = nil
+        } catch {
+            if current == revision && !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func toggle(_ transfer: Transfer) async {
+        pending = transfer.hash
+        revision += 1
+        defer { pending = nil }
+        do {
+            try await client.setRunning(transfer, !transfer.running)
+            await refresh()
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct TransferRow: View {
+    let item: Transfer
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.name).font(.headline).lineLimit(3)
+            HStack {
+                Text(item.status).foregroundStyle(item.running ? (item.complete ? Color.teal : .indigo) : .secondary)
+                Spacer()
+                Text(item.progress.formatted(.percent.precision(.fractionLength(1))))
+            }.font(.subheadline.weight(.medium))
+            if !item.complete { ProgressView(value: item.progress) }
+            HStack {
+                Text(bytes(item.size))
+                Spacer()
+                Label(bytes(item.down) + "/s", systemImage: "arrow.down")
+                Label(bytes(item.up) + "/s", systemImage: "arrow.up")
+            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }.padding(.vertical, 6)
+    }
+}

@@ -161,3 +161,32 @@ func TestQuoteCommandArg(t *testing.T) {
 		})
 	}
 }
+
+func TestTransfers(t *testing.T) {
+	const response = "Content-Type: text/xml\r\n\r\n" + `<methodResponse><params><param><value><array><data><value><array><data>
+ <value><string>abc</string></value><value><string>sample</string></value><value><string>/data</string></value>
+ <value><i8>1</i8></value><value><i8>0</i8></value><value><i8>7000000000</i8></value>
+ <value><i8>5000000000</i8></value><value><i8>100</i8></value><value><i8>80</i8></value>
+ </data></array></value></data></array></value></param></params></methodResponse>`
+	f := newFakeRTorrent(t, []byte(response), []byte(okClientVersion), []byte(okClientVersion))
+	c := NewClient(f.addr())
+	rows, err := c.Transfers()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	r := rows[0]
+	assert.Equal(t, "ABC", r.Hash)
+	assert.True(t, r.Running)
+	assert.False(t, r.Complete)
+	assert.EqualValues(t, 7000000000, r.Size)
+	assert.EqualValues(t, 5000000000, r.Completed)
+	assert.EqualValues(t, 100, r.Down)
+	assert.EqualValues(t, 80, r.Up)
+	require.NoError(t, c.SetRunning(r.Hash, false))
+	require.NoError(t, c.SetRunning(r.Hash, true))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.Len(t, f.requests, 3)
+	assert.Contains(t, string(f.requests[0]), "d.multicall2")
+	assert.Contains(t, string(f.requests[1]), "<methodName>d.stop</methodName>")
+	assert.Contains(t, string(f.requests[2]), "<methodName>d.start</methodName>")
+}

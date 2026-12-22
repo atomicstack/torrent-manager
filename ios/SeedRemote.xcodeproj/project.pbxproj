@@ -1,0 +1,143 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 77;
+ objects = {
+ A00000000000000000000001 = {
+  isa = PBXProject;
+  attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 2700; };
+  buildConfigurationList = A00000000000000000000002;
+  developmentRegion = en;
+  knownRegions = (en, Base);
+  mainGroup = A00000000000000000000003;
+  productRefGroup = A00000000000000000000004;
+  preferredProjectObjectVersion = 77;
+  projectDirPath = "";
+  projectRoot = "";
+  targets = (A00000000000000000000010, A00000000000000000000020);
+ };
+ A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000011, A00000000000000000000021, A00000000000000000000004); sourceTree = "<group>"; };
+ A00000000000000000000004 = {isa = PBXGroup; children = (A00000000000000000000012, A00000000000000000000022); name = Products; sourceTree = "<group>"; };
+ A00000000000000000000005 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000010; remoteInfo = SeedRemote; };
+ A00000000000000000000006 = {isa = PBXTargetDependency; target = A00000000000000000000010; targetProxy = A00000000000000000000005; };
+
+ A00000000000000000000010 = {
+  isa = PBXNativeTarget;
+  buildConfigurationList = A00000000000000000000013;
+  buildPhases = (A00000000000000000000014, A00000000000000000000015, A00000000000000000000016);
+  buildRules = ();
+  dependencies = ();
+  fileSystemSynchronizedGroups = (A00000000000000000000011);
+  name = SeedRemote;
+  productName = SeedRemote;
+  productReference = A00000000000000000000012;
+  productType = "com.apple.product-type.application";
+ };
+ A00000000000000000000011 = {isa = PBXFileSystemSynchronizedRootGroup; path = SeedRemote; sourceTree = "<group>"; };
+ A00000000000000000000012 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SeedRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ A00000000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A00000000000000000000015 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A00000000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+
+ A00000000000000000000020 = {
+  isa = PBXNativeTarget;
+  buildConfigurationList = A00000000000000000000023;
+  buildPhases = (A00000000000000000000024, A00000000000000000000025, A00000000000000000000026);
+  buildRules = ();
+  dependencies = (A00000000000000000000006);
+  fileSystemSynchronizedGroups = (A00000000000000000000021);
+  name = SeedRemoteTests;
+  productName = SeedRemoteTests;
+  productReference = A00000000000000000000022;
+  productType = "com.apple.product-type.bundle.unit-test";
+ };
+ A00000000000000000000021 = {isa = PBXFileSystemSynchronizedRootGroup; path = SeedRemoteTests; sourceTree = "<group>"; };
+ A00000000000000000000022 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SeedRemoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ A00000000000000000000024 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A00000000000000000000025 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A00000000000000000000026 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000032, A00000000000000000000033); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ A00000000000000000000032 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    CLANG_ENABLE_MODULES = YES;
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    SDKROOT = iphoneos;
+    SWIFT_VERSION = 5.0;
+    TARGETED_DEVICE_FAMILY = "1,2";
+    CODE_SIGN_STYLE = Automatic;
+    GENERATE_INFOPLIST_FILE = YES;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 1.0;
+    ENABLE_TESTABILITY = YES; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+  };
+  name = Debug;
+ };
+ A00000000000000000000033 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    CLANG_ENABLE_MODULES = YES;
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    SDKROOT = iphoneos;
+    SWIFT_VERSION = 5.0;
+    TARGETED_DEVICE_FAMILY = "1,2";
+    CODE_SIGN_STYLE = Automatic;
+    GENERATE_INFOPLIST_FILE = YES;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 1.0;
+    SWIFT_COMPILATION_MODE = wholemodule; VALIDATE_PRODUCT = YES;
+  };
+  name = Release;
+ };
+ A00000000000000000000013 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000043, A00000000000000000000044); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ A00000000000000000000043 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = com.atomicstack.SeedRemote;
+    INFOPLIST_KEY_CFBundleDisplayName = "seed remote";
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription = "connect to your seedctl server on the local network.";
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+    INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+    INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+  };
+  name = Debug;
+ };
+ A00000000000000000000044 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = com.atomicstack.SeedRemote;
+    INFOPLIST_KEY_CFBundleDisplayName = "seed remote";
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription = "connect to your seedctl server on the local network.";
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+    INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+    INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+  };
+  name = Release;
+ };
+ A00000000000000000000023 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000053, A00000000000000000000054); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ A00000000000000000000053 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = com.atomicstack.SeedRemoteTests;
+    TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SeedRemote.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SeedRemote";
+    BUNDLE_LOADER = "$(TEST_HOST)";
+  };
+  name = Debug;
+ };
+ A00000000000000000000054 = {
+  isa = XCBuildConfiguration;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = com.atomicstack.SeedRemoteTests;
+    TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SeedRemote.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SeedRemote";
+    BUNDLE_LOADER = "$(TEST_HOST)";
+  };
+  name = Release;
+ };
+ };
+ rootObject = A00000000000000000000001;
+}

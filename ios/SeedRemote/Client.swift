@@ -1,0 +1,132 @@
+import Foundation
+
+struct Transfer: Decodable, Identifiable {
+    let hash, name, directory: String
+    let running, complete: Bool
+    let size, completed, down, up: Int64
+    var id: String { hash }
+    var progress: Double {
+        complete ? 1 : min(1, max(0, Double(completed) / Double(max(1, size))))
+    }
+    var status: String {
+        running ? (complete ? "seeding" : "downloading") : "stopped"
+    }
+}
+
+struct Snapshot: Decodable {
+    let transfers: [Transfer]
+    let roots: [String]
+}
+
+struct FeedItem: Decodable, Identifiable {
+    let id: Int64
+    let title, feedName: String
+    let firstSeenAt: TimeInterval
+    let totalBytes: Int64?
+    let enqueued: Bool?
+    let enqueueSource, enqueueSaveDir, matchedRule, infoHash: String?
+}
+
+struct FeedPage: Decodable {
+    let items: [FeedItem]
+    let total: Int?
+}
+
+enum FeedFilter: String, CaseIterable {
+    case all = "all", available = "", queued = "enqueued"
+}
+
+final class Client {
+    let server: URL
+    private let session: URLSession
+
+    init(_ pairing: Pairing) throws {
+        server = try pairing.profile.endpoint()
+        let config = URLSessionConfiguration.ephemeral
+        config.tlsMinimumSupportedProtocolVersion = .TLSv13
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 45
+        session = URLSession(configuration: config, delegate: try Authentication(pairing), delegateQueue: nil)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(type, from: data)
+    }
+
+    private func request(_ path: String, query: [String: String] = [:],
+                         post: Bool = false, file: Data? = nil) async throws -> Data {
+        var url = server.appending(path: path)
+        if !query.isEmpty {
+            url.append(queryItems: query.map { URLQueryItem(name: $0.key, value: $0.value) })
+            // Go's ParseQuery treats a literal plus as a space.
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let escaped = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            parts?.percentEncodedQuery = escaped
+            guard let encoded = parts?.url else { throw URLError(.badURL) }
+            url = encoded
+        }
+        var request = URLRequest(url: url)
+        if post { request.httpMethod = "POST" }
+        if let file {
+            request.httpBody = file
+            request.setValue("application/x-bittorrent", forHTTPHeaderField: "Content-Type")
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where !Task.isCancelled && [
+            .cancelled, .secureConnectionFailed, .serverCertificateUntrusted,
+            .clientCertificateRejected, .clientCertificateRequired
+        ].contains(error.code) {
+            throw RemoteError("TLS authentication failed. check the hostname, CA and certificate lifetimes.")
+        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        switch http.statusCode {
+        case 200...299: return data
+        case 404: throw RemoteError("endpoint unavailable. check the seedctl version and address.")
+        case 413: throw RemoteError("choose a .torrent file under 8 MiB.")
+        case 400, 422: throw RemoteError("seedctl rejected the request. check the file and destination.")
+        case 502, 503: throw RemoteError("seedctl could not reach rTorrent or complete the command.")
+        default: throw RemoteError("seedctl returned HTTP \(http.statusCode).")
+        }
+    }
+
+    func snapshot() async throws -> Snapshot {
+        try Self.decode(Snapshot.self, from: await request("v1/transfers"))
+    }
+
+    func setRunning(_ transfer: Transfer, _ running: Bool) async throws {
+        let action = running ? "start" : "stop"
+        _ = try await request("v1/torrents/\(transfer.hash)/\(action)", post: true)
+    }
+
+    static let pageSize = 50
+
+    func feed(_ text: String, _ filter: FeedFilter, offset: Int) async throws -> FeedPage {
+        try Self.decode(FeedPage.self, from: await request("v1/items", query: [
+            "q": text, "enqueued_filter": filter.rawValue,
+            "limit": String(Self.pageSize), "offset": String(offset)
+        ]))
+    }
+
+    func directories(_ root: String, sub: String) async throws -> [String] {
+        struct Listing: Decodable { let dirs: [String] }
+        return try Self.decode(Listing.self, from: await request("v1/dirs", query: [
+            "root": root, "sub": sub
+        ])).dirs
+    }
+
+    func add(_ file: Data, root: String, sub: String) async throws -> Bool {
+        struct Result: Decodable { let added: Bool }
+        return try Self.decode(Result.self, from: await request("v1/import",
+            query: ["root": root, "sub": sub], post: true, file: file)).added
+    }
+}
