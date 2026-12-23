@@ -165,3 +165,48 @@ func TestListItems_GUIDAndInfoHashParams(t *testing.T) {
 		assert.Equal(t, tc.want, resp.Items[0].Title, tc.query)
 	}
 }
+
+func TestItems_PublishedSearch(t *testing.T) {
+	h, _ := newTestItemsHandler(t)
+	upsert := func(body string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/items", strings.NewReader(body)))
+		require.Equal(t, 200, w.Code)
+	}
+	upsert(`{"items":[
+ {"feed_name":"one","guid":"a","title":"ocean","first_seen_at":900,"last_seen_at":900,"published_at":100},
+ {"feed_name":"one","guid":"b","title":"ocean film long title","first_seen_at":600,"last_seen_at":900,"info_hash":"abc"},
+ {"feed_name":"one","guid":"c","title":"ocean film","first_seen_at":300,"last_seen_at":900},
+ {"feed_name":"two","guid":"d","title":"ocean","first_seen_at":900,"last_seen_at":900,"published_at":850}]}`)
+	// Subsequent polls may omit a date, or backfill it via a hash merge.
+	upsert(`{"items":[
+ {"feed_name":"one","guid":"a","title":"ocean","first_seen_at":950,"last_seen_at":950},
+ {"feed_name":"one","guid":"another","title":"ocean film long title","first_seen_at":950,"last_seen_at":950,"info_hash":"abc","published_at":500}]}`)
+	for _, tc := range []struct {
+		name, params, guid string
+		published          int64
+	}{
+		{"relevance", "", "a", 100},
+		{"newest", "&sort_field=published_at&sort_dir=desc", "b", 500},
+		{"undated falls back to first seen", "&sort_field=published_at&offset=1", "c", 0},
+		{"oldest", "&sort_field=published_at&sort_dir=asc", "a", 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/items?q=ocean&limit=1&feed=one"+tc.params, nil))
+			require.Equal(t, 200, w.Code)
+			var page struct {
+				Total int
+				Items []struct {
+					GUID      string
+					Published int64 `json:"published_at"`
+				}
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+			require.Equal(t, 3, page.Total)
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, tc.guid, page.Items[0].GUID)
+			assert.Equal(t, tc.published, page.Items[0].Published)
+		})
+	}
+}

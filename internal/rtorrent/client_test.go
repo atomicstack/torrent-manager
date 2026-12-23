@@ -194,3 +194,22 @@ func TestTransfers(t *testing.T) {
 	assert.Contains(t, string(f.requests[1]), "<methodName>d.stop</methodName>")
 	assert.Contains(t, string(f.requests[2]), "<methodName>d.start</methodName>")
 }
+
+func TestRegisterTransferEvents(t *testing.T) {
+	zero := []byte("Content-Type: text/xml\r\n\r\n<methodResponse><params><param><value><i4>0</i4></value></param></params></methodResponse>")
+	one := bytes.Replace(zero, []byte("<i4>0"), []byte("<i4>1"), 1)
+	f := newFakeRTorrent(t, zero, zero, one, one, one, one)
+	c := NewClient(f.addr())
+	require.Error(t, c.RegisterTransferEvents("/private/file,argument"))
+	require.NoError(t, c.RegisterTransferEvents("/private/transfer.events"))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.Len(t, f.requests, 6)
+	assert.Contains(t, string(f.requests[0]), "method.has_key")
+	assert.Contains(t, string(f.requests[1]), "method.set_key")
+	assert.Contains(t, string(f.requests[1]), "event.download.finished")
+	assert.Contains(t, string(f.requests[1]), "file.append=/private/transfer.events,1")
+	for _, body := range f.requests[2:] {
+		assert.Contains(t, string(body), "method.has_key")
+	}
+}

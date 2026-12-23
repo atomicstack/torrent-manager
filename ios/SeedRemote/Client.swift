@@ -19,10 +19,36 @@ struct Snapshot: Decodable {
     let roots: [String]
 }
 
+// The first SSE message contains roots and the entire list. Each subsequent
+// message replaces individual transfers by hash and lists any removals.
+struct TransferStream {
+    private struct Update: Decodable {
+        let transfers: [Transfer]
+        let roots, removed: [String]?
+    }
+
+    private var roots: [String]?
+    private var rows: [String: Transfer] = [:]
+
+    mutating func consume(_ line: String) throws -> Snapshot? {
+        guard line.hasPrefix("data: ") else { return nil }
+        let update = try Client.decode(Update.self, from: Data(line.dropFirst(6).utf8))
+        if let initial = update.roots {
+            roots = initial
+            rows.removeAll(keepingCapacity: true)
+        }
+        guard let roots else { throw URLError(.cannotParseResponse) }
+        for hash in update.removed ?? [] { rows[hash] = nil }
+        for item in update.transfers { rows[item.hash] = item }
+        return Snapshot(transfers: Array(rows.values), roots: roots)
+    }
+}
+
 struct FeedItem: Decodable, Identifiable {
     let id: Int64
     let title, feedName: String
     let firstSeenAt: TimeInterval
+    let publishedAt: TimeInterval?
     let totalBytes: Int64?
     let enqueued: Bool?
     let enqueueSource, enqueueSaveDir, matchedRule, infoHash: String?
@@ -34,6 +60,14 @@ struct FeedPage: Decodable {
     let total: Int?
 }
 
+enum FeedSort: String, CaseIterable {
+    case relevance, published = "date published"
+
+    var query: [String: String] {
+        self == .published ? ["sort_field": "published_at", "sort_dir": "desc"] : [:]
+    }
+}
+
 enum FeedFilter: String, CaseIterable {
     case all = "all", available = "", queued = "enqueued"
 }
@@ -41,6 +75,8 @@ enum FeedFilter: String, CaseIterable {
 final class Client {
     let server: URL
     private let session: URLSession
+    private let events: URLSession
+    private let authentication: Authentication
 
     init(_ pairing: Pairing) throws {
         server = try pairing.profile.endpoint()
@@ -51,10 +87,16 @@ final class Client {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 65
-        session = URLSession(configuration: config, delegate: try Authentication(pairing), delegateQueue: nil)
+        authentication = try Authentication(pairing)
+        session = URLSession(configuration: config, delegate: authentication, delegateQueue: nil)
+        config.timeoutIntervalForResource = 24 * 60 * 60
+        events = URLSession(configuration: config, delegate: authentication, delegateQueue: nil)
     }
 
-    deinit { session.invalidateAndCancel() }
+    deinit {
+        events.invalidateAndCancel()
+        session.invalidateAndCancel()
+    }
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         let decoder = JSONDecoder()
@@ -90,9 +132,14 @@ final class Client {
         ].contains(error.code) {
             throw RemoteError("TLS authentication failed. check the hostname, CA and certificate lifetimes.")
         }
+        try Self.check(response, path: path)
+        return data
+    }
+
+    private static func check(_ response: URLResponse, path: String) throws {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         switch http.statusCode {
-        case 200...299: return data
+        case 200...299: return
         case 404: throw RemoteError("endpoint unavailable. check the seedctl version and address.")
         case 413: throw RemoteError("choose a .torrent file under 8 MiB.")
         case 503 where path.hasSuffix("/enqueue"):
@@ -106,6 +153,24 @@ final class Client {
         }
     }
 
+    func followTransfers(_ receive: @MainActor (Snapshot) -> Void) async throws {
+        let path = "v1/transfers/stream"
+        var request = URLRequest(url: server.appending(path: path))
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        // AsyncBytes must receive the delegate explicitly for private CA and
+        // client identity challenges, even with a session delegate installed.
+        let (bytes, response) = try await events.bytes(for: request, delegate: authentication)
+        defer { bytes.task.cancel() }
+        try Self.check(response, path: path)
+        guard response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+        var stream = TransferStream()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            if let snapshot = try stream.consume(line) { await receive(snapshot) }
+        }
+        throw URLError(.networkConnectionLost)
+    }
+
     func snapshot() async throws -> Snapshot {
         try Self.decode(Snapshot.self, from: await request("v1/transfers"))
     }
@@ -117,12 +182,12 @@ final class Client {
 
     static let pageSize = 50
 
-    func feed(_ text: String, _ filter: FeedFilter, source: FeedSelection, offset: Int) async throws -> FeedPage {
-        try Self.decode(FeedPage.self, from: await request("v1/items", query: [
+    func feed(_ text: String, _ filter: FeedFilter, source: FeedSelection, offset: Int, sort: FeedSort) async throws -> FeedPage {
+        try Self.decode(FeedPage.self, from: await request("v1/items", query: sort.query.merging([
             "q": text, "enqueued_filter": filter.rawValue,
             "source": source.url, "feed": source.name,
             "limit": String(Self.pageSize), "offset": String(offset)
-        ]))
+        ]) { _, value in value }))
     }
 
     func directories(_ root: String, sub: String) async throws -> [String] {

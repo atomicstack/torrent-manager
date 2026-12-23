@@ -53,6 +53,7 @@ type ItemRecord struct {
 	Link          string `json:"link,omitempty"`
 	InfoHash      string `json:"info_hash,omitempty"`
 	MatchedRule   string `json:"matched_rule,omitempty"`
+	PublishedAt   int64  `json:"published_at,omitempty"`
 	FirstSeenAt   int64  `json:"first_seen_at"`
 	LastSeenAt    int64  `json:"last_seen_at"`
 	Enqueued       bool   `json:"enqueued,omitempty"`

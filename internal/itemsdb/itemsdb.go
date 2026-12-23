@@ -29,6 +29,7 @@ type Item struct {
 	Link          string // the .torrent download url (enclosure-if-present, else feed's <link>)
 	InfoHash      string // empty when unknown
 	MatchedRule   string // empty when no rule matched
+	PublishedAt   int64 // feed publication time in unix seconds, zero if absent
 	FirstSeenAt   time.Time
 	LastSeenAt    time.Time
 	Enqueued       bool   // populated by List; true if there's a matching row in enqueues
@@ -106,6 +107,7 @@ const (
 	SortDefault    SortField = ""
 	SortTitle      SortField = "title"
 	SortFeed       SortField = "feed_name"
+	SortPublished  SortField = "published_at"
 	SortFirstSeen  SortField = "first_seen_at"
 	SortLastSeen   SortField = "last_seen_at"
 	SortTotalBytes SortField = "total_bytes"
@@ -187,10 +189,11 @@ func runMigrations(sdb *sql.DB) error {
 			return fmt.Errorf("drop enclosure column: %w", err)
 		}
 	}
-	// Add the meta columns to pre-existing databases. The schemaSQL above
+	// Add the optional item columns to pre-existing databases. The schemaSQL above
 	// covers fresh installs; this loop catches dbs created before meta
 	// caching landed.
 	for _, col := range []struct{ name, sqlType string }{
+		{"published_at", "INTEGER"},
 		{"total_bytes", "INTEGER"},
 		{"file_count", "INTEGER"},
 		{"dir_count", "INTEGER"},
@@ -243,6 +246,7 @@ CREATE TABLE IF NOT EXISTS items (
   link           TEXT,
   info_hash      TEXT,
   matched_rule   TEXT,
+  published_at   INTEGER,
   first_seen_at  INTEGER NOT NULL,
   last_seen_at   INTEGER NOT NULL,
   total_bytes    INTEGER,
@@ -297,13 +301,14 @@ func (d *DB) Upsert(ctx context.Context, items []Item) error {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO items (feed_name, guid, title, link, info_hash, matched_rule, first_seen_at, last_seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO items (feed_name, guid, title, link, info_hash, matched_rule, first_seen_at, last_seen_at, published_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))
 ON CONFLICT(feed_name, guid) DO UPDATE SET
   title        = excluded.title,
   link         = excluded.link,
   info_hash    = COALESCE(excluded.info_hash, items.info_hash),
   matched_rule = COALESCE(excluded.matched_rule, items.matched_rule),
+  published_at = COALESCE(excluded.published_at, items.published_at),
   last_seen_at = excluded.last_seen_at
 `)
 	if err != nil {
@@ -328,6 +333,7 @@ UPDATE items SET
   title        = ?,
   link         = ?,
   matched_rule = COALESCE(?, matched_rule),
+  published_at = COALESCE(NULLIF(?, 0), published_at),
   last_seen_at = ?
 WHERE feed_name = ? AND guid = ?
 `)
@@ -352,7 +358,7 @@ WHERE feed_name = ? AND guid = ?
 			case err == nil && existingGUID != it.GUID:
 				if _, err := mergeByHash.ExecContext(ctx,
 					it.Title, it.Link, nullableString(it.MatchedRule),
-					it.LastSeenAt.Unix(), it.FeedName, existingGUID,
+					it.PublishedAt, it.LastSeenAt.Unix(), it.FeedName, existingGUID,
 				); err != nil {
 					return fmt.Errorf("upsert merge (%s, %s): %w", it.FeedName, it.InfoHash, err)
 				}
@@ -364,7 +370,7 @@ WHERE feed_name = ? AND guid = ?
 		if _, err := stmt.ExecContext(ctx,
 			it.FeedName, it.GUID, it.Title, it.Link,
 			nullableString(it.InfoHash), nullableString(it.MatchedRule),
-			it.FirstSeenAt.Unix(), it.LastSeenAt.Unix(),
+			it.FirstSeenAt.Unix(), it.LastSeenAt.Unix(), it.PublishedAt,
 		); err != nil {
 			return fmt.Errorf("upsert (%s, %s): %w", it.FeedName, it.GUID, err)
 		}
@@ -446,7 +452,7 @@ func (d *DB) List(ctx context.Context, q ListQuery) ([]Item, int, error) {
 SELECT i.id, i.feed_name, i.guid, i.title,
        COALESCE(i.link, ''),
        COALESCE(i.info_hash, ''), COALESCE(i.matched_rule, ''),
-       i.first_seen_at, i.last_seen_at,
+       i.first_seen_at, i.last_seen_at, COALESCE(i.published_at, 0),
        COALESCE(i.total_bytes, 0), COALESCE(i.file_count, 0), COALESCE(i.dir_count, 0),
        CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash) THEN 1 ELSE 0 END AS enqueued,
        COALESCE((SELECT source FROM enqueues e WHERE e.info_hash = i.info_hash), '') AS enq_source,
@@ -467,7 +473,7 @@ FROM items i %s %s ORDER BY %s LIMIT ? OFFSET ?
 		if err := rows.Scan(&it.ID, &it.FeedName, &it.GUID, &it.Title,
 			&it.Link,
 			&it.InfoHash, &it.MatchedRule,
-			&first, &last,
+			&first, &last, &it.PublishedAt,
 			&it.TotalBytes, &it.FileCount, &it.DirCount,
 			&enqueued, &it.EnqueueSource, &it.EnqueueSaveDir); err != nil {
 			return nil, 0, err
@@ -484,7 +490,10 @@ FROM items i %s %s ORDER BY %s LIMIT ? OFFSET ?
 // unset, fall back to the historical default (bm25 first on fts5 hits,
 // then first_seen_at DESC, id ASC for rss-order ties).
 func orderClause(q ListQuery) string {
-	if q.SortField == SortDefault {
+	// Only recognized sort fields may be used as SQL column names.
+	switch q.SortField {
+	case SortTitle, SortFeed, SortFirstSeen, SortLastSeen, SortPublished, SortTotalBytes, SortEnqueued:
+	default:
 		if q.Q != "" {
 			return "bm25(items_fts), i.first_seen_at DESC, i.id ASC"
 		}
@@ -493,6 +502,7 @@ func orderClause(q ListQuery) string {
 	// Per-column default direction: time/size sorts read better as DESC
 	// (newest/biggest first); text sorts read better as ASC.
 	defaultDesc := map[SortField]bool{
+		SortPublished:  true,
 		SortFirstSeen:  true,
 		SortLastSeen:   true,
 		SortTotalBytes: true,
@@ -510,6 +520,10 @@ func orderClause(q ListQuery) string {
 	// via the same expression in ORDER BY (sqlite can't reference aliases
 	// from the same SELECT level in older versions, so re-emit it).
 	col := "i." + string(q.SortField)
+	if q.SortField == SortPublished {
+		// Old rows and undated feeds only have the time of discovery.
+		col = "COALESCE(i.published_at, i.first_seen_at)"
+	}
 	if q.SortField == SortEnqueued {
 		col = "(CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash) THEN 1 ELSE 0 END)"
 	}

@@ -42,7 +42,8 @@ type handler struct {
 	// empty map disables the endpoint — all roots respond 404.
 	roots map[string]string
 	// hub fans completions found by the detector out to stream subscribers.
-	hub *completionHub
+	hub   *completionHub
+	live  transferHub
 	fetch fetchRelay
 }
 
@@ -190,6 +191,7 @@ func (h *handler) postTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load failed", 422)
 		return
 	}
+	h.live.notify()
 	// best-effort: record enqueue history. a write failure here must not
 	// fail the request — the torrent is already loaded into rtorrent.
 	// X-Enqueue-Source distinguishes tmgr's rule matches ("auto") from
@@ -222,6 +224,7 @@ func (h *handler) upsertItems(w http.ResponseWriter, r *http.Request) {
 			Link:        it.Link,
 			InfoHash:    it.InfoHash,
 			MatchedRule: it.MatchedRule,
+			PublishedAt: it.PublishedAt,
 			FirstSeenAt: time.Unix(it.FirstSeenAt, 0),
 			LastSeenAt:  time.Unix(it.LastSeenAt, 0),
 		})
@@ -382,15 +385,16 @@ func itemRowsToRecords(in []itemsdb.Item) []api.ItemRecord {
 	out := make([]api.ItemRecord, 0, len(in))
 	for _, it := range in {
 		out = append(out, api.ItemRecord{
-			ID:            it.ID,
-			FeedName:      it.FeedName,
-			GUID:          it.GUID,
-			Title:         it.Title,
-			Link:          it.Link,
-			InfoHash:      it.InfoHash,
-			MatchedRule:   it.MatchedRule,
-			FirstSeenAt:   it.FirstSeenAt.Unix(),
-			LastSeenAt:    it.LastSeenAt.Unix(),
+			ID:             it.ID,
+			FeedName:       it.FeedName,
+			GUID:           it.GUID,
+			Title:          it.Title,
+			Link:           it.Link,
+			InfoHash:       it.InfoHash,
+			MatchedRule:    it.MatchedRule,
+			PublishedAt:    it.PublishedAt,
+			FirstSeenAt:    it.FirstSeenAt.Unix(),
+			LastSeenAt:     it.LastSeenAt.Unix(),
 			Enqueued:       it.Enqueued,
 			EnqueueSource:  string(it.EnqueueSource),
 			EnqueueSaveDir: it.EnqueueSaveDir,

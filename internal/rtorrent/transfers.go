@@ -2,6 +2,7 @@ package rtorrent
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -56,4 +57,27 @@ func addedAt(custom, started string) int64 {
 		}
 	}
 	return 0
+}
+
+// RegisterTransferEvents adds a private key to each event's multi-method.
+// The marker path is embedded in an rTorrent command, so reject all syntax
+// characters. No shell, external command, or torrent fields are involved.
+func (c *Client) RegisterTransferEvents(path string) error {
+	if !regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`).MatchString(path) {
+		return fmt.Errorf("invalid transfer event path")
+	}
+	for _, event := range []string{"finished", "inserted_new", "paused", "resumed", "erased"} {
+		args := []xmlValue{xmlString(""), xmlString("event.download." + event), xmlString("seedctl_live")}
+		exists, err := c.call("method.has_key", args...)
+		if err != nil {
+			return err
+		}
+		if exists == "1" {
+			continue
+		}
+		if _, err := c.call("method.set_key", append(args, xmlString("file.append="+path+",1"))...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

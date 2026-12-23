@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-// One ephemeral session per origin. Never forward a client credential or
+// Both ephemeral sessions share this origin. Never forward a client credential or
 // a torrent body on redirects, even to another host signed by the same CA.
 final class Authentication: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     private let origin: URL

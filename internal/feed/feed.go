@@ -22,9 +22,10 @@ import (
 // looked at sets <link> = <enclosure> when both are present; storing them
 // separately wasted bytes for no information gain.
 type Item struct {
-	Title string
-	GUID  string
-	Link  string
+	Title       string
+	GUID        string
+	Link        string
+	PublishedAt int64 // unix seconds, zero when the feed provides no parseable date
 }
 
 // ShowRule is a single watchlist entry.
@@ -66,6 +67,9 @@ func Fetch(ctx context.Context, url, cookie string) ([]Item, error) {
 	out := make([]Item, 0, len(parsed.Items))
 	for _, it := range parsed.Items {
 		i := Item{Title: it.Title, GUID: it.GUID, Link: it.Link}
+		if it.PublishedParsed != nil {
+			i.PublishedAt = it.PublishedParsed.Unix()
+		}
 		if len(it.Enclosures) > 0 && it.Enclosures[0].URL != "" {
 			// prefer <enclosure> when present (well-behaved RSS); fall back to
 			// <link> for TrackerA-style feeds that ship the torrent URL there.

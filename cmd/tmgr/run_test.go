@@ -824,3 +824,34 @@ func TestBootstrapFromExport_StatusNon200(t *testing.T) {
 	_, err := bootstrapFromExport(context.Background(), srv.Client(), srv.URL)
 	require.Error(t, err)
 }
+
+func TestRun_SnapshotPublishesRSSDate(t *testing.T) {
+	rss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<rss version="2.0"><channel><title>demo</title>
+  <item><guid>a</guid><title>one</title><pubDate>Wed, 23 Dec 2026 10:30:00 +0200</pubDate></item>
+  <item><guid>b</guid><title>two</title></item></channel></rss>`))
+	}))
+	defer rss.Close()
+	var snapshot struct {
+		Items []struct {
+			Published int64 `json:"published_at"`
+		} `json:"items"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reader, err := gzip.NewReader(r.Body)
+		if !assert.NoError(t, err) {
+			w.WriteHeader(400)
+			return
+		}
+		defer reader.Close()
+		assert.NoError(t, json.NewDecoder(reader).Decode(&snapshot))
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := Run(ctx, Config{Mode: ModeObserve, SeedctlURL: server.URL, Feeds: []Feed{{Name: "example", URL: rss.URL}}}, server.Client())
+	require.NoError(t, err)
+	require.Len(t, snapshot.Items, 2)
+	assert.Equal(t, time.Date(2026, 12, 23, 8, 30, 0, 0, time.UTC).Unix(), snapshot.Items[0].Published)
+	assert.Zero(t, snapshot.Items[1].Published)
+}

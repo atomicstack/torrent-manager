@@ -24,6 +24,7 @@ func isPhone(r *http.Request) bool {
 
 func (h *handler) registerRemote(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/transfers", h.transfers)
+	mux.HandleFunc("GET /v1/transfers/stream", h.transferStream)
 	mux.HandleFunc("GET /v1/items", h.listItems)
 	mux.HandleFunc("GET /v1/dirs", h.listDirs)
 	mux.HandleFunc("POST /v1/torrents/{hash}/start", h.setRunning(true))
@@ -51,6 +52,10 @@ func (h *handler) transfers(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "could not read transfers", 502)
 		return
 	}
+	writeJSON(w, 200, api.TransfersResponse{Transfers: rows, Roots: h.rootNames()})
+}
+
+func (h *handler) rootNames() []string {
 	roots := make([]string, 0, len(h.roots))
 	for name, path := range h.roots {
 		if path != "" {
@@ -58,7 +63,7 @@ func (h *handler) transfers(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	sort.Strings(roots)
-	writeJSON(w, 200, api.TransfersResponse{Transfers: rows, Roots: roots})
+	return roots
 }
 
 func (h *handler) setRunning(running bool) http.HandlerFunc {
@@ -72,6 +77,7 @@ func (h *handler) setRunning(running bool) http.HandlerFunc {
 			http.Error(w, "could not update transfer", 502)
 			return
 		}
+		h.live.notify()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

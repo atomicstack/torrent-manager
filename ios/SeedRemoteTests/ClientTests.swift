@@ -38,6 +38,26 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(rows.sorted(by: TransferSort.name.before).map(\.name), ["a", "b", "c", "d"])
     }
 
+    func testCompletionRefreshesWithoutTabChange() throws {
+        var stream = TransferStream()
+        let row = #"{"hash":"A","name":"example","directory":"/tv","running":true,"complete":false,"size":2,"completed":1,"down":1,"up":0}"#
+        let finished = row.replacingOccurrences(of: "false", with: "true")
+        let other = row.replacingOccurrences(of: "A", with: "B")
+        let initial = try XCTUnwrap(stream.consume(#"data: {"roots":["tv"],"transfers":[\#(row),\#(other)]}"#))
+        XCTAssertEqual(initial.transfers.map(\.status), ["downloading", "downloading"])
+        XCTAssertNil(try stream.consume(": keepalive"))
+        let next = try XCTUnwrap(stream.consume(#"data: {"transfers":[\#(finished)]}"#))
+        XCTAssertEqual(next.transfers.first { $0.hash == "A" }?.status, "seeding")
+        XCTAssertEqual(next.roots, ["tv"])
+        XCTAssertEqual(next.transfers.count, 2)
+        let removed = try stream.consume(#"data: {"transfers":[],"removed":["B"]}"#)
+        XCTAssertEqual(removed?.transfers.map(\.hash), ["A"])
+        let reconnected = try stream.consume(#"data: {"roots":[],"transfers":[]}"#)
+        XCTAssertEqual(reconnected?.transfers.count, 0)
+        var fresh = TransferStream()
+        XCTAssertThrowsError(try fresh.consume(#"data: {"transfers":[]}"#))
+    }
+
     func testZeroRate() {
         XCTAssertEqual(bytes(0), "0 B")
     }
@@ -60,6 +80,13 @@ final class ClientTests: XCTestCase {
         let item = try XCTUnwrap(result.transfers.first)
         XCTAssertEqual(item.progress, 0.75)
         XCTAssertEqual(item.status, "downloading")
+    }
+
+    func testPublicationSort() throws {
+        XCTAssertTrue(FeedSort.relevance.query.isEmpty)
+        XCTAssertEqual(FeedSort.published.query, ["sort_field": "published_at", "sort_dir": "desc"])
+        let data = Data(#"{"id":42,"feed_name":"one","title":"example","first_seen_at":123,"published_at":100}"#.utf8)
+        XCTAssertEqual(try Client.decode(FeedItem.self, from: data).publishedAt, 100)
     }
 
     func testFeedOmittedFields() throws {

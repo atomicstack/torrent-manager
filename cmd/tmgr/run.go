@@ -217,6 +217,7 @@ func Run(ctx context.Context, cfg Config, hc *http.Client) (RunResult, error) {
 				Link:        it.Link,
 				InfoHash:    hashFromFeed,
 				MatchedRule: matchedRuleName,
+				PublishedAt: it.PublishedAt,
 				FirstSeenAt: tickNow,
 				LastSeenAt:  tickNow,
 			})

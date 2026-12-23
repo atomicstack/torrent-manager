@@ -8,6 +8,7 @@ struct FeedsView: View {
     @State private var choosingSource = false
     @State private var text = ""
     @State private var filter = FeedFilter.all
+    @AppStorage("feedSort") private var sort = FeedSort.relevance
     @State private var offset = 0
     @State private var page: FeedPage?
     @State private var error: String?
@@ -28,6 +29,11 @@ struct FeedsView: View {
                         Image(systemName: "chevron.up.chevron.down").font(.caption)
                     }
                 }.disabled(sources.isEmpty && source.url.isEmpty)
+                Picker("sort by", selection: $sort) {
+                    ForEach(FeedSort.allCases, id: \.self) { order in
+                        Text(order == .relevance && text.isEmpty ? "first seen" : order.rawValue)
+                    }
+                }
                 if let error {
                     Text(error).foregroundStyle(.orange)
                     Button("retry") { Task { await refresh() } }
@@ -46,6 +52,9 @@ struct FeedsView: View {
                                     }
                                 }
                                 LabeledContent("feed", value: item.feedName)
+                                if let date = item.publishedAt {
+                                    LabeledContent("published", value: Date(timeIntervalSince1970: date).formatted())
+                                }
                                 LabeledContent("first seen", value: Date(timeIntervalSince1970: item.firstSeenAt).formatted())
                                 if let size = item.totalBytes { LabeledContent("size", value: bytes(size)) }
                                 if let rule = item.matchedRule { LabeledContent("rule", value: rule) }
@@ -60,8 +69,15 @@ struct FeedsView: View {
                                     Text(item.feedName)
                                     if item.enqueued == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal) }
                                     Spacer()
-                                    Text(Date(timeIntervalSince1970: item.firstSeenAt), style: .relative)
+                                    if sort == .relevance {
+                                        Text(Date(timeIntervalSince1970: item.firstSeenAt), style: .relative)
+                                    }
                                 }.foregroundStyle(.secondary).font(.caption)
+                                if sort == .published {
+                                    let date = Date(timeIntervalSince1970: item.publishedAt ?? item.firstSeenAt)
+                                    Text("\(item.publishedAt == nil ? "first seen" : "published") \(date.formatted(date: .abbreviated, time: .shortened))")
+                                        .foregroundStyle(.secondary).font(.caption)
+                                }
                             }.padding(.vertical, 4)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -85,11 +101,12 @@ struct FeedsView: View {
             .searchable(text: $text, prompt: "search all titles")
             .onChange(of: text) { offset = 0 }
             .onChange(of: filter) { offset = 0 }
+            .onChange(of: sort) { offset = 0 }
             .onChange(of: source) { offset = 0 }
             .sheet(isPresented: $choosingSource) {
                 SourcePicker(sources: sources, selection: $source)
             }
-            .task(id: [text, filter.rawValue, String(offset), source.url, source.name]) {
+            .task(id: [text, sort.rawValue, filter.rawValue, String(offset), source.url, source.name]) {
                 page = nil
                 error = nil
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
@@ -106,7 +123,7 @@ struct FeedsView: View {
         revision += 1
         let current = revision
         do {
-            let update = try await client.feed(text, filter, source: source, offset: offset)
+            let update = try await client.feed(text, filter, source: source, offset: offset, sort: sort)
             if !Task.isCancelled && revision == current {
                 page = update
                 sources = update.sources ?? [:]

@@ -48,7 +48,7 @@ struct TransfersView: View {
                 if let error {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Button("retry") { Task { await refresh() } }
+                        Button("retry") { revision += 1 }
                     }
                 }
                 if let snapshot {
@@ -121,16 +121,33 @@ struct TransfersView: View {
             .toolbar {
                 Button("add torrent", systemImage: "plus") { importing = true }.disabled(snapshot == nil)
             }
-            .sheet(isPresented: $importing, onDismiss: { Task { await refresh() } }) {
+            .sheet(isPresented: $importing) {
                 ImportView(client: client, roots: snapshot?.roots ?? [])
             }
-            .refreshable { await refresh() }
+            .refreshable { revision += 1 }
         }
-        .task(id: phase) {
+        .task(id: phase == .active ? revision : nil) {
             guard phase == .active else { return }
-            while !Task.isCancelled {
-                if !importing && pending == nil { await refresh() }
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            await followTransfers()
+        }
+    }
+
+    private func followTransfers() async {
+        let current = revision
+        var delay = 1
+        while !Task.isCancelled && revision == current {
+            do {
+                try await client.followTransfers { update in
+                    guard !Task.isCancelled, revision == current else { return }
+                    snapshot = update
+                    error = nil
+                    delay = 1
+                }
+            } catch {
+                guard !Task.isCancelled, revision == current else { return }
+                self.error = "live updates interrupted. reconnecting… " + error.localizedDescription
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                delay = min(15, delay * 2)
             }
         }
     }
@@ -142,26 +159,11 @@ struct TransfersView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func refresh() async {
-        revision += 1
-        let current = revision
-        do {
-            let update = try await client.snapshot()
-            guard current == revision, !Task.isCancelled else { return }
-            snapshot = update
-            error = nil
-        } catch {
-            if current == revision && !Task.isCancelled { self.error = error.localizedDescription }
-        }
-    }
-
     private func toggle(_ transfer: Transfer) async {
         pending = transfer.hash
-        revision += 1
         defer { pending = nil }
         do {
             try await client.setRunning(transfer, !transfer.running)
-            await refresh()
         } catch { self.error = error.localizedDescription }
     }
 }
