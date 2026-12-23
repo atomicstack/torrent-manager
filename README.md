@@ -8,7 +8,7 @@ automated rss → rtorrent pipeline. a k3s CronJob polls a private tracker's rss
 ## components
 
 - `cmd/seedctl/` — mTLS server on the seed host. proxies the torrent, transfer and feed APIs to rTorrent and the items database.
-- [seed remote for iOS](ios/README.md) — view rates and progress, start and stop transfers, add .torrent files and search RSS history. uses a separate device certificate.
+- [seed remote for iOS](ios/README.md) — view rates and progress, start and stop transfers, add .torrent files, filter RSS history by source and enqueue releases through tmweb. uses a separate device certificate.
 - `cmd/tmgr/` — one-shot CronJob binary. polls feeds, matches, dedups via seedctl, enqueues new items.
 - `cmd/tmnotify/` — long-running k3s deployment. follows seedctl's completion stream (`GET /v1/completions/stream`, sse over mtls) and publishes a "download complete" message to an mqtt broker (e.g. home assistant) for every enqueued torrent that finishes.
 - `internal/{api,rtorrent,feed,tlsx}/` — shared packages.

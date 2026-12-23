@@ -4,7 +4,26 @@ func bytes(_ value: Int64) -> String {
     value == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
 }
 
+enum TransferSort: String, CaseIterable {
+    case activity, name, added = "date added"
+
+    func before(_ lhs: Transfer, _ rhs: Transfer) -> Bool {
+        switch self {
+        case .activity:
+            if lhs.running != rhs.running { return lhs.running }
+            if lhs.complete != rhs.complete { return !lhs.complete }
+        case .added:
+            if lhs.addedAt != rhs.addedAt { return (lhs.addedAt ?? 0) > (rhs.addedAt ?? 0) }
+        case .name:
+            break
+        }
+        let order = lhs.name.localizedStandardCompare(rhs.name)
+        return order == .orderedSame ? lhs.hash < rhs.hash : order == .orderedAscending
+    }
+}
+
 struct TransfersView: View {
+    @AppStorage("transferSort") private var sort = TransferSort.activity
     let client: Client
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: Snapshot?
@@ -20,11 +39,7 @@ struct TransfersView: View {
         rows.filter {
             (filter == "all" || filter == $0.status) &&
             (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
-        }.sorted { lhs, rhs in
-            if lhs.running != rhs.running { return lhs.running }
-            if lhs.complete != rhs.complete { return !lhs.complete }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
+        }.sorted(by: sort.before)
     }
 
     var body: some View {
@@ -54,15 +69,30 @@ struct TransfersView: View {
                                 description: Text(rows.isEmpty ? "tap + to add a .torrent file." : "try another filter or search."))
                         }
                         ForEach(results) { transfer in
-                            NavigationLink(value: transfer.hash) { TransferRow(item: transfer) }
+                            NavigationLink(value: transfer.hash) {
+                                VStack(alignment: .leading) {
+                                    TransferRow(item: transfer)
+                                    if sort == .added, let added = transfer.addedAt {
+                                        Text(Date(timeIntervalSince1970: added).formatted(date: .abbreviated, time: .shortened))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
                         }
                     } header: {
-                        Menu {
-                            Picker("status", selection: $filter) {
-                                ForEach(["all", "downloading", "seeding", "stopped"], id: \.self) { Text($0) }
-                            }
-                        } label: { Label(filter, systemImage: "line.3.horizontal.decrease.circle") }
-                            .textCase(nil)
+                        HStack {
+                            Menu {
+                                Picker("status", selection: $filter) {
+                                    ForEach(["all", "downloading", "seeding", "stopped"], id: \.self) { Text($0) }
+                                }
+                            } label: { Label(filter, systemImage: "line.3.horizontal.decrease.circle") }
+                            Spacer()
+                            Menu {
+                                Picker("sort by", selection: $sort) {
+                                    ForEach(TransferSort.allCases, id: \.self) { Text($0.rawValue) }
+                                }
+                            } label: { Label(sort.rawValue, systemImage: "arrow.up.arrow.down") }
+                        }.textCase(nil)
                     }
                 } else if error == nil { ProgressView("loading transfers…") }
             }
@@ -72,6 +102,9 @@ struct TransfersView: View {
                     Form {
                         TransferRow(item: item)
                         LabeledContent("completed", value: "\(bytes(item.completed)) of \(bytes(item.size))")
+                        if let added = item.addedAt {
+                            LabeledContent("date added", value: Date(timeIntervalSince1970: added).formatted())
+                        }
                         Section("directory") { Text(item.directory).textSelection(.enabled) }
                         Section("info hash") { Text(hash).font(.footnote.monospaced()).textSelection(.enabled) }
                         if let error { Text(error).foregroundStyle(.orange) }

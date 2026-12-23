@@ -3,7 +3,9 @@ import UniformTypeIdentifiers
 
 struct ImportView: View {
     let client: Client
-    let roots: [String]
+    var roots: [String] = []
+    var item: FeedItem?
+    @State private var choices: [String] = []
     @Environment(\.dismiss) private var dismiss
     @State private var root = ""
     @State private var path: [String] = []
@@ -20,13 +22,17 @@ struct ImportView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("file") {
-                    Button(name.isEmpty ? "choose .torrent file" : name) { choosing = true }
+                if let item {
+                    Section(item.feedName) { Text(item.title).font(.headline) }
+                } else {
+                    Section("file") {
+                        Button(name.isEmpty ? "choose .torrent file" : name) { choosing = true }
+                    }
                 }
                 Section("save to") {
                     Picker("location", selection: $root) {
                         Text("rTorrent default").tag("")
-                        ForEach(roots, id: \.self) { Text($0) }
+                        ForEach(choices, id: \.self) { Text($0) }
                     }.onChange(of: root) { path = [] }
                     if !root.isEmpty {
                         if !path.isEmpty {
@@ -43,14 +49,21 @@ struct ImportView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 Button {
-                    if let file { Task { await upload(file) } }
+                    Task { await upload() }
                 } label: {
                     if busy { ProgressView() } else { Label("add and start", systemImage: "play.fill") }
-                }.disabled(file == nil)
+                }.disabled(file == nil && item == nil)
             }
             .disabled(busy)
             .interactiveDismissDisabled(busy)
-            .navigationTitle("add torrent")
+            .navigationTitle(item == nil ? "add torrent" : "enqueue release")
+            .task {
+                choices = roots
+                if item != nil {
+                    do { choices = try await client.snapshot().roots }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() }.disabled(busy) }
             }
@@ -77,12 +90,17 @@ struct ImportView: View {
         }
     }
 
-    private func upload(_ file: Data) async {
+    private func upload() async {
         busy = true
         defer { busy = false }
         do {
-            let added = try await client.add(file, root: root, sub: sub)
-            outcome = added ? "torrent added" : "already in rTorrent"
+            let added: Bool
+            if let item {
+                added = try await client.enqueue(item, root: root, sub: sub)
+            } else if let file {
+                added = try await client.add(file, root: root, sub: sub)
+            } else { return }
+            outcome = added ? "torrent added" : "already queued"
         } catch { self.error = error.localizedDescription }
     }
 }

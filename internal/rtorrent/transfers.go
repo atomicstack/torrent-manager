@@ -14,14 +14,15 @@ func (c *Client) Transfers() ([]api.Transfer, error) {
 	rows, err := c.callStringMatrix("d.multicall2", xmlString(""), xmlString("main"),
 		xmlString("d.hash="), xmlString("d.name="), xmlString("d.directory="),
 		xmlString("d.state="), xmlString("d.complete="), xmlString("d.size_bytes="),
-		xmlString("d.completed_bytes="), xmlString("d.down.rate="), xmlString("d.up.rate="))
+		xmlString("d.completed_bytes="), xmlString("d.down.rate="), xmlString("d.up.rate="),
+		xmlString("d.custom=addtime"), xmlString("d.timestamp.started="))
 	if err != nil {
 		return nil, err
 	}
 	out := make([]api.Transfer, 0, len(rows))
 	for _, row := range rows {
-		if len(row) != 9 {
-			return nil, fmt.Errorf("rtorrent: expected 9 transfer fields, got %d", len(row))
+		if len(row) != 11 {
+			return nil, fmt.Errorf("rtorrent: expected 11 transfer fields, got %d", len(row))
 		}
 		item := api.Transfer{Hash: strings.ToUpper(row[0]), Name: row[1], Directory: row[2], Running: row[3] == "1", Complete: row[4] == "1"}
 		for i, dst := range []*int64{&item.Size, &item.Completed, &item.Down, &item.Up} {
@@ -30,6 +31,7 @@ func (c *Client) Transfers() ([]api.Transfer, error) {
 				return nil, fmt.Errorf("rtorrent: invalid transfer metric: %w", err)
 			}
 		}
+		item.AddedAt = addedAt(row[9], row[10])
 		out = append(out, item)
 	}
 	return out, nil
@@ -43,4 +45,15 @@ func (c *Client) SetRunning(hash string, running bool) error {
 	}
 	_, err := c.call(method, xmlString(hash))
 	return err
+}
+
+// ruTorrent's addtime often has a trailing newline. Older transfers may
+// predate the hook, in which case use rTorrent's start timestamp.
+func addedAt(custom, started string) int64 {
+	for _, raw := range []string{custom, started} {
+		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }

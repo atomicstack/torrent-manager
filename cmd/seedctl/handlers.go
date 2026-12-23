@@ -43,6 +43,7 @@ type handler struct {
 	roots map[string]string
 	// hub fans completions found by the detector out to stream subscribers.
 	hub *completionHub
+	fetch fetchRelay
 }
 
 func newHandler(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, roots map[string]string) http.Handler {
@@ -54,6 +55,10 @@ func newHandler(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, 
 func newHandlerWithHub(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, roots map[string]string, hub *completionHub) http.Handler {
 	mux := http.NewServeMux()
 	h := &handler{c: c, items: items, restartCh: restartCh, roots: roots, hub: hub}
+	h.fetch.next = make(chan api.FetchRequest)
+	mux.HandleFunc("GET /v1/fetch/next", h.fetch.nextFetch)
+	mux.HandleFunc("POST /v1/fetch/next", h.fetch.nextFetch)
+	mux.HandleFunc("POST /v1/fetch/{id}", h.fetch.finishFetch)
 	mux.HandleFunc("GET /healthz", h.healthz)
 	h.registerRemote(mux)
 	mux.HandleFunc("GET /v1/torrents", h.listTorrents)
@@ -246,11 +251,28 @@ func parseEnqueuedFilter(s string) itemsdb.EnqueuedFilter {
 
 func (h *handler) listItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	var sources map[string]string
+	if snapshot := h.fetch.sources.Load(); snapshot != nil && isPhone(r) {
+		sources = *snapshot
+	}
+	var feeds []string
+	if source := q.Get("source"); source != "" {
+		for name, label := range sources {
+			if label == source {
+				feeds = append(feeds, name)
+			}
+		}
+		if len(feeds) == 0 {
+			writeJSON(w, http.StatusOK, api.ItemsListResponse{Items: []api.ItemRecord{}, Sources: sources})
+			return
+		}
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	rows, total, err := h.items.List(r.Context(), itemsdb.ListQuery{
 		Q:              q.Get("q"),
 		Feed:           q.Get("feed"),
+		Feeds:          feeds,
 		GUID:           q.Get("guid"),
 		InfoHash:       q.Get("info_hash"),
 		EnqueuedFilter: parseEnqueuedFilter(q.Get("enqueued_filter")),
@@ -272,8 +294,9 @@ func (h *handler) listItems(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, api.ItemsListResponse{
-		Items: records,
-		Total: total,
+		Items:   records,
+		Total:   total,
+		Sources: sources,
 	})
 }
 

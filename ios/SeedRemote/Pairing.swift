@@ -54,6 +54,16 @@ struct Pairing: Codable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
+    // A Mac paired through Xcode can deliver a one-time credential directly
+    // into the private, non-backed-up cache. Never replace a saved pairing.
+    static func takeDelivery(from directory: URL = .cachesDirectory) throws -> Pairing? {
+        let url = directory.appending(path: "seed-pairing.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
+        try FileManager.default.removeItem(at: url)
+        return try JSONDecoder().decode(Pairing.self, from: data)
+    }
+
     static func forget() throws {
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {

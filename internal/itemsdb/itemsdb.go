@@ -123,6 +123,8 @@ const (
 
 // ListQuery parameters for List.
 type ListQuery struct {
+	Feeds          []string // grouped source filter
+	ID             int64  // exact item for an interactive enqueue
 	Q              string // fts5 query string; empty = list by recency
 	Feed           string // exact feed_name match; empty = all feeds
 	GUID           string // exact guid match; empty = any. indexed via UNIQUE(feed_name, guid)
@@ -387,10 +389,21 @@ func (d *DB) List(ctx context.Context, q ListQuery) ([]Item, int, error) {
 		args  []any
 		join  string
 	)
+	if q.ID > 0 {
+		where = append(where, "i.id = ?")
+		args = append(args, q.ID)
+	}
 	if q.Q != "" {
 		join = "JOIN items_fts f ON f.rowid = i.id"
 		where = append(where, "items_fts MATCH ?")
 		args = append(args, fts5Query(q.Q))
+	}
+	if len(q.Feeds) > 0 {
+		placeholders := strings.Repeat("?,", len(q.Feeds)-1) + "?"
+		where = append(where, "i.feed_name IN ("+placeholders+")")
+		for _, feed := range q.Feeds {
+			args = append(args, feed)
+		}
 	}
 	if q.Feed != "" {
 		where = append(where, "i.feed_name = ?")

@@ -11,6 +11,7 @@ type Transfer struct {
 	Completed int64  `json:"completed"`
 	Down      int64  `json:"down"`
 	Up        int64  `json:"up"`
+	AddedAt   int64  `json:"added_at,omitempty"` // unix seconds
 }
 
 type TransfersResponse struct {

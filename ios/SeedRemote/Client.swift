@@ -4,6 +4,7 @@ struct Transfer: Decodable, Identifiable {
     let hash, name, directory: String
     let running, complete: Bool
     let size, completed, down, up: Int64
+    let addedAt: TimeInterval?
     var id: String { hash }
     var progress: Double {
         complete ? 1 : min(1, max(0, Double(completed) / Double(max(1, size))))
@@ -29,6 +30,7 @@ struct FeedItem: Decodable, Identifiable {
 
 struct FeedPage: Decodable {
     let items: [FeedItem]
+    let sources: [String: String]?
     let total: Int?
 }
 
@@ -48,7 +50,7 @@ final class Client {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 45
+        config.timeoutIntervalForResource = 65
         session = URLSession(configuration: config, delegate: try Authentication(pairing), delegateQueue: nil)
     }
 
@@ -73,7 +75,7 @@ final class Client {
             url = encoded
         }
         var request = URLRequest(url: url)
-        if post { request.httpMethod = "POST" }
+        if post { request.httpMethod = "POST"; request.timeoutInterval = 60 }
         if let file {
             request.httpBody = file
             request.setValue("application/x-bittorrent", forHTTPHeaderField: "Content-Type")
@@ -93,6 +95,11 @@ final class Client {
         case 200...299: return data
         case 404: throw RemoteError("endpoint unavailable. check the seedctl version and address.")
         case 413: throw RemoteError("choose a .torrent file under 8 MiB.")
+        case 503 where path.hasSuffix("/enqueue"):
+            throw RemoteError("tmweb is offline or busy. try again in a moment.")
+        case 504: throw RemoteError("the tracker took too long to respond. try again.")
+        case 400 where path.hasSuffix("/enqueue"), 422 where path.hasSuffix("/enqueue"):
+            throw RemoteError("could not load this release. check the destination or try another entry.")
         case 400, 422: throw RemoteError("seedctl rejected the request. check the file and destination.")
         case 502, 503: throw RemoteError("seedctl could not reach rTorrent or complete the command.")
         default: throw RemoteError("seedctl returned HTTP \(http.statusCode).")
@@ -110,9 +117,10 @@ final class Client {
 
     static let pageSize = 50
 
-    func feed(_ text: String, _ filter: FeedFilter, offset: Int) async throws -> FeedPage {
+    func feed(_ text: String, _ filter: FeedFilter, source: FeedSelection, offset: Int) async throws -> FeedPage {
         try Self.decode(FeedPage.self, from: await request("v1/items", query: [
             "q": text, "enqueued_filter": filter.rawValue,
+            "source": source.url, "feed": source.name,
             "limit": String(Self.pageSize), "offset": String(offset)
         ]))
     }
@@ -122,6 +130,12 @@ final class Client {
         return try Self.decode(Listing.self, from: await request("v1/dirs", query: [
             "root": root, "sub": sub
         ])).dirs
+    }
+
+    func enqueue(_ item: FeedItem, root: String, sub: String) async throws -> Bool {
+        struct Result: Decodable { let added: Bool }
+        return try Self.decode(Result.self, from: await request("v1/items/\(item.id)/enqueue",
+            query: ["root": root, "sub": sub], post: true)).added
     }
 
     func add(_ file: Data, root: String, sub: String) async throws -> Bool {

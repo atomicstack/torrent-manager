@@ -59,7 +59,17 @@ struct ConnectionView: View {
 
     private func restore() {
         defer { restoring = false }
-        do { client = try Pairing.load().map(Client.init); error = nil }
+        do {
+            let delivery = try Pairing.takeDelivery()
+            if let stored = try Pairing.load() {
+                client = try Client(stored)
+            } else if let delivery {
+                let connection = try Client(delivery)
+                try delivery.save()
+                client = connection
+            }
+            error = nil
+        }
         catch { self.error = error.localizedDescription }
     }
 }
@@ -80,7 +90,7 @@ struct PairView: View {
                         Image(systemName: "arrow.up.arrow.down.circle.fill")
                             .font(.system(size: 54)).foregroundStyle(.white, .indigo)
                         Text("seed remote").font(.largeTitle.bold())
-                        Text("manage rTorrent and browse your RSS feeds from this device.")
+                        Text("manage rTorrent and enqueue RSS releases from this device.")
                             .foregroundStyle(.secondary)
                     }.padding(.vertical).listRowBackground(Color.clear)
                 }
@@ -94,7 +104,7 @@ struct PairView: View {
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                 } header: { Text("pair with seedctl") } footer: {
-                    Text("create a .seedctl file with scripts/pair-ios.sh on your Mac. only import a profile you trust.")
+                    Text("pair directly from your Mac, or choose a trusted .seedctl file here.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 if let profile {

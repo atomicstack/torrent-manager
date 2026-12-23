@@ -18,30 +18,34 @@ a native SwiftUI client for iPhone and iPad on iOS 17 or later. it connects dire
    renewal replaces the local `certs/server.crt` using the existing CA and server key. back up the old certificate first. use the same hostname as the other clients. the replacement lasts one year.
 3. install this revision of seedctl and the renewed server certificate on the seed host. preserve the existing configuration, database, CA certificate and server key. restart seedctl so both changes take effect. deploy this revision **before** issuing phone certificates. older versions lack the restricted phone routes.
 
-## pair a device
+4. deploy the matching tmweb image on the cluster. it makes an outbound mTLS request to seedctl and waits for RSS picks. keep the tracker cookies in tmweb. no inbound cluster port is required. when using versioned image tags, set the deployment image to the imported tag on each rollout.
 
-1. on the Mac holding the existing CA, create a unique profile with Bash, OpenSSL and jq. substitute your seedctl address and a unique device name. use a strong, unique export password at the prompt.
+## install and pair
+
+1. open [SeedRemote.xcodeproj](SeedRemote.xcodeproj) in Xcode. choose your team under signing & capabilities. set the target's `SEEDCTL_HOST` build setting to the exact lowercase DNS hostname without scheme, path or port for both configurations. build and run on your phone. the [host-specific ATS exception](https://developer.apple.com/documentation/bundleresources/information-property-list/nsexceptionallowsinsecurehttploads) permits private CA verification for this host. the app requires HTTPS, TLS 1.3, the supplied CA and a valid hostname, and refuses redirects.
+2. with the phone unlocked and paired to Xcode, run the following from the Mac holding the existing CA. use a unique device name and substitute the physical iPhone identifier from the first command.
 
    ```sh
-   ./scripts/pair-ios.sh https://seed.example.org:18443 my-iphone
+   xcrun devicectl list devices
+   ./scripts/pair-ios.sh https://seed.example.org:18443 my-iphone DEVICE_ID
    ```
 
-   to run the script from a linked worktree, set `CERTS_DIR` to the absolute path of the original `certs` directory. the output goes there too.
-2. open [SeedRemote.xcodeproj](SeedRemote.xcodeproj) in Xcode. select the SeedRemote target, choose your team under signing & capabilities and change the bundle identifier if needed. select the phone as the destination and run the app.
-3. transfer only `certs/my-iphone.seedctl` privately to Files on the phone. choose **choose device profile** in the app, check the address, enter the export password and tap **connect and save**. allow local network access if prompted. delete both copies of the profile after pairing.
+   direct pairing uses the default `com.atomicstack.SeedRemote` bundle identifier. the script generates a random password, copies the device identity and password together into the app's private cache through Xcode, and launches the app. the app removes the temporary file when it reads it and saves the pairing in a device-only Keychain item accessible while unlocked. it leaves any existing pairing in place. keep the CA private key on the Mac.
+3. for manual pairing, omit the device identifier. enter a unique export password, privately transfer only `certs/my-iphone.seedctl` to Files on the phone and select **choose device profile**. verify the address, enter the password and tap **connect and save**. delete the exported files after pairing.
 
-the profile contains the HTTPS address, public CA certificate and password-encrypted PKCS#12 device identity. keep the CA private key on the signing machine. the app stores the profile and password together in a device-only Keychain item accessible while unlocked. server trust is scoped to the supplied CA and hostname. redirects are refused.
+both paths use Bash, OpenSSL and jq. set `CERTS_DIR` to the original checkout's absolute `certs` directory when running from a linked worktree.
 
 ## use the app
 
-- **transfers** refreshes every ten seconds while active. search by name, filter by state, or tap a transfer to inspect its path and start or stop it. stopping keeps the files.
+- **transfers** refreshes every ten seconds while active. search by name, filter by state, use the sort menu opposite the status filter for **activity**, **name** or **date added** (newest first), or tap a transfer to inspect its path and start or stop it. the sort choice persists. date added uses rTorrent’s addtime field with its start timestamp as a fallback. stopping keeps the files.
 - **+** imports a .torrent file up to 8 MiB. choose the rTorrent default or an existing folder under a configured root. **add and start** submits it as a manual enqueue. seedctl computes the info hash and reports duplicates.
-- **feeds** searches RSS history, including queued items and matched rules. this view is read-only. use tmweb for tracker-authenticated downloads and classification.
+- **feeds** searches RSS history, including queued items and matched rules. tap **all sources** to search and filter by source URL or named feed. the picker omits query strings, credentials and unrecognized URL paths. source filters apply before pagination and combine with search and queue state.
+- swipe left on a release or open it and tap **enqueue**. choose a destination and tap **add and start**. tmweb fetches the .torrent from the configured HTTPS feed origin. cross-origin links and redirects are refused. if tmweb is unavailable, retry when it is back online. no pending download is retained for later execution.
 - **connection → forget server** deletes the local pairing. issue a fresh profile before the one-year device certificate expires. forgetting a device does not revoke a copied certificate. seedctl has no per-device revocation list. if a device is compromised, restrict network access and rotate the CA and affected credentials.
 
 ## API and verification
 
-seedctl reserves certificate common names beginning with `ios-` for the six routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
+seedctl reserves certificate common names beginning with `ios-` for the seven routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
 
 | request | purpose |
 | --- | --- |
@@ -50,6 +54,7 @@ seedctl reserves certificate common names beginning with `ios-` for the six rout
 | `POST /v1/torrents/{hash}/stop` | stop a transfer |
 | `POST /v1/import?root=…&sub=…` | upload raw .torrent bytes, optionally to a selected destination |
 | `GET /v1/dirs` | browse folders |
-| `GET /v1/items` | search and filter feed history |
+| `GET /v1/items` | search and filter feed history with `source` and `feed` |
+| `POST /v1/items/{id}/enqueue` | fetch and enqueue a stored release with optional `root` and `sub` |
 
 run the SeedRemote tests with ⌘U in Xcode. from the repository root, run `go test -tags=sqlite_fts5 ./...` and `./scripts/test-server-certs.sh` to check the server and renewal flow.

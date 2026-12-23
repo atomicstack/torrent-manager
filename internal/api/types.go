@@ -99,6 +99,7 @@ type ItemsUpsertResponse struct {
 // Limit/Offset (i.e. the unpaginated row count) — used by the tmweb ui
 // to render the page count and the "N rows matching filter" summary.
 type ItemsListResponse struct {
+	Sources map[string]string `json:"sources,omitempty"` // feed name to safe URL, phone only
 	Items []ItemRecord `json:"items"`
 	Total int          `json:"total,omitempty"`
 }

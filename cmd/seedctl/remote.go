@@ -13,6 +13,7 @@ import (
 
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/atomicstack/torrent-manager/internal/api"
+	"github.com/atomicstack/torrent-manager/internal/itemsdb"
 )
 
 // The TLS listener verifies the issuing CA before dispatch. Reserve ios-
@@ -28,6 +29,7 @@ func (h *handler) registerRemote(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/torrents/{hash}/start", h.setRunning(true))
 	mux.HandleFunc("POST /v1/torrents/{hash}/stop", h.setRunning(false))
 	mux.HandleFunc("POST /v1/import", h.importTorrent)
+	mux.HandleFunc("POST /v1/items/{id}/enqueue", h.enqueueItem)
 }
 
 // Only accept existing directories the picker can list. Do not follow a
@@ -74,19 +76,27 @@ func (h *handler) setRunning(running bool) http.HandlerFunc {
 	}
 }
 
-// importTorrent accepts a file from an interactive client. Resolve the
-// destination from server-owned roots and derive the hash from the file.
-func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
+func (h *handler) destination(r *http.Request) (string, bool) {
 	q := r.URL.Query()
 	root, sub := q.Get("root"), q.Get("sub")
 	dir := ""
 	if root != "" || sub != "" {
 		dir = h.roots[root]
 		if dir == "" || (sub != "" && (!validSubdir(sub) || !existingSubdir(dir, sub))) {
-			http.Error(w, "invalid destination", 400)
-			return
+			return "", false
 		}
 		dir = filepath.Join(dir, sub)
+	}
+	return dir, true
+}
+
+// importTorrent accepts a file from an interactive client. Resolve the
+// destination from server-owned roots and derive the hash from the file.
+func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
+	dir, ok := h.destination(r)
+	if !ok {
+		http.Error(w, "invalid destination", 400)
+		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -97,6 +107,10 @@ func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body", 400)
 		return
 	}
+	h.addFile(w, r, body, dir, nil)
+}
+
+func (h *handler) addFile(w http.ResponseWriter, r *http.Request, body []byte, dir string, item *itemsdb.Item) {
 	mi, err := metainfo.Load(bytes.NewReader(body))
 	if err != nil || len(mi.InfoBytes) == 0 {
 		http.Error(w, "invalid torrent", 400)
@@ -106,7 +120,18 @@ func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid torrent info", 400)
 		return
 	}
-	r.Header.Set("X-Info-Hash", mi.HashInfoBytes().HexString())
+	hash := mi.HashInfoBytes().HexString()
+	if item != nil {
+		if item.InfoHash != "" && !strings.EqualFold(item.InfoHash, hash) {
+			http.Error(w, "torrent does not match feed", 422)
+			return
+		}
+		if err := h.saveFeedMeta(r.Context(), item, hash, body); err != nil {
+			http.Error(w, "could not save torrent metadata", 500)
+			return
+		}
+	}
+	r.Header.Set("X-Info-Hash", hash)
 	r.Header.Set("X-Save-Directory", dir)
 	r.Header.Set(api.HeaderEnqueueSource, api.EnqueueSourceManual)
 	r.Body = io.NopCloser(bytes.NewReader(body))

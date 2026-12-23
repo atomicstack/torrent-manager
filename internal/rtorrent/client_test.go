@@ -167,6 +167,7 @@ func TestTransfers(t *testing.T) {
  <value><string>abc</string></value><value><string>sample</string></value><value><string>/data</string></value>
  <value><i8>1</i8></value><value><i8>0</i8></value><value><i8>7000000000</i8></value>
  <value><i8>5000000000</i8></value><value><i8>100</i8></value><value><i8>80</i8></value>
+ <value><string>1760000000&#10;</string></value><value><i8>1760000001</i8></value>
  </data></array></value></data></array></value></param></params></methodResponse>`
 	f := newFakeRTorrent(t, []byte(response), []byte(okClientVersion), []byte(okClientVersion))
 	c := NewClient(f.addr())
@@ -181,6 +182,9 @@ func TestTransfers(t *testing.T) {
 	assert.EqualValues(t, 5000000000, r.Completed)
 	assert.EqualValues(t, 100, r.Down)
 	assert.EqualValues(t, 80, r.Up)
+	assert.EqualValues(t, 1760000000, r.AddedAt)
+	assert.EqualValues(t, 1760000001, addedAt("", "1760000001"))
+	assert.Zero(t, addedAt("bad", "0"))
 	require.NoError(t, c.SetRunning(r.Hash, false))
 	require.NoError(t, c.SetRunning(r.Hash, true))
 	f.mu.Lock()
