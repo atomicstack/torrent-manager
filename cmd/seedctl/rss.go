@@ -1,38 +1,40 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/atomicstack/torrent-manager/internal/api"
 	"github.com/atomicstack/torrent-manager/internal/itemsdb"
-	"github.com/atomicstack/torrent-manager/internal/torrent"
 )
 
 // tmweb waits on an outbound mTLS request. The phone never sees the link,
 // and a disconnected or expired request cannot enqueue a late reply.
 type fetchRelay struct {
-	sources atomic.Pointer[map[string]string] // immutable snapshot from tmweb
+	preview atomic.Pointer[previewFile]
+	catalog atomic.Pointer[api.FeedCatalog] // immutable snapshot from tmweb
 	next    chan api.FetchRequest
 	replies sync.Map // random request ID -> buffered chan []byte
 }
 
 func (f *fetchRelay) nextFetch(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		var sources map[string]string
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&sources); err != nil {
+		var catalog api.FeedCatalog
+		var target any = &catalog.Sources // legacy tmweb sends a plain source map
+		if r.URL.Query().Get("catalog") == "1" {
+			target = &catalog
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(target); err != nil {
 			http.Error(w, "invalid source list", 400)
 			return
 		}
-		f.sources.Store(&sources)
+		f.catalog.Store(&catalog)
 	}
 	select {
 	case <-r.Context().Done():
@@ -57,16 +59,29 @@ func (f *fetchRelay) finishFetch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *handler) enqueueItem(w http.ResponseWriter, r *http.Request) {
+// Keep at most one preview (8 MiB max) so confirming a release normally
+// reuses the already validated .torrent without a second tracker request.
+type previewFile struct {
+	id      int64
+	link    string
+	data    []byte
+	expires time.Time
+}
+
+func (h *handler) feedItem(w http.ResponseWriter, r *http.Request, preview bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		http.Error(w, "invalid item", 400)
 		return
 	}
-	dir, ok := h.destination(r)
-	if !ok {
-		http.Error(w, "invalid destination", 400)
-		return
+	var dir string
+	if !preview {
+		var ok bool
+		dir, ok = h.destination(r, true)
+		if !ok {
+			http.Error(w, "invalid destination", 400)
+			return
+		}
 	}
 	rows, _, err := h.items.List(r.Context(), itemsdb.ListQuery{ID: id, EnqueuedFilter: itemsdb.FilterAll, Limit: 1})
 	if err != nil {
@@ -78,7 +93,14 @@ func (h *handler) enqueueItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := rows[0]
-	if item.Enqueued {
+	if !preview && r.URL.Query().Get("create") == "1" {
+		catalog := h.fetch.catalog.Load()
+		if catalog == nil || catalog.Categories[item.FeedName] != "tv" {
+			http.Error(w, "TV feed required", 400)
+			return
+		}
+	}
+	if item.Enqueued && !preview {
 		writeJSON(w, 200, api.AddTorrentResponse{InfoHash: item.InfoHash})
 		return
 	}
@@ -87,6 +109,10 @@ func (h *handler) enqueueItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if cached := h.fetch.preview.Load(); cached != nil && cached.id == id && cached.link == item.Link && time.Now().Before(cached.expires) {
+		h.addFile(w, r, cached.data, dir, &item, preview)
+		return
+	}
 	job := api.FetchRequest{ID: rand.Text(), Feed: item.FeedName, Link: item.Link}
 	reply := make(chan []byte, 1)
 	h.fetch.replies.Store(job.ID, reply)
@@ -109,14 +135,6 @@ func (h *handler) enqueueItem(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		h.addFile(w, r, data, dir, &item)
+		h.addFile(w, r, data, dir, &item, preview)
 	}
-}
-
-func (h *handler) saveFeedMeta(ctx context.Context, item *itemsdb.Item, hash string, data []byte) error {
-	meta, err := torrent.Parse(data)
-	if err != nil {
-		return err
-	}
-	return h.items.SetMeta(ctx, api.ItemMetaRequest{FeedName: item.FeedName, GUID: item.GUID, InfoHash: strings.ToUpper(hash), TotalBytes: meta.TotalBytes, FileCount: meta.FileCount, DirCount: meta.DirCount()})
 }

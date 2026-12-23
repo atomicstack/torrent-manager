@@ -40,12 +40,12 @@ both paths use Bash, OpenSSL and jq. set `CERTS_DIR` to the original checkout's 
 - **transfers** receives live changes while the tab is active. it reconnects with a fresh snapshot after interruptions. pull down to reconnect manually. search by name, filter by state, use the sort menu opposite the status filter for **activity**, **name** or **date added** (newest first), or tap a transfer to inspect its path and start or stop it. the sort choice persists. date added uses rTorrent’s addtime field with its start timestamp as a fallback. stopping keeps the files.
 - **+** imports a .torrent file up to 8 MiB. choose the rTorrent default or an existing folder under a configured root. **add and start** submits it as a manual enqueue. seedctl computes the info hash and reports duplicates.
 - **feeds** searches RSS history, including queued items and matched rules. tap **all sources** to search and filter by source URL or named feed. the picker omits query strings, credentials and unrecognized URL paths. source filters apply before pagination and combine with search and queue state. use **sort by** to switch from relevance to **date published** (newest first). without a search, the default is **first seen**. the choice persists. entries with no publication date use their first-seen time and are labeled accordingly. older entries gain publication dates when tmgr sees them again in a feed.
-- swipe left on a release or open it and tap **enqueue**. choose a destination and tap **add and start**. tmweb fetches the .torrent from the configured HTTPS feed origin. cross-origin links and redirects are refused. if tmweb is unavailable, retry when it is back online. no pending download is retained for later execution.
+- swipe left on a release or open it and tap **enqueue**. review the suggested destination and tap **add and start**. tmweb fetches the .torrent from the configured HTTPS feed origin. cross-origin links and redirects are refused. if tmweb is unavailable, retry when it is back online. no pending download is retained for later execution.
 - **connection → forget server** deletes the local pairing. issue a fresh profile before the one-year device certificate expires. forgetting a device does not revoke a copied certificate. seedctl has no per-device revocation list. if a device is compromised, restrict network access and rotate the CA and affected credentials.
 
 ## API and verification
 
-seedctl reserves certificate common names beginning with `ios-` for the eight routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
+seedctl reserves certificate common names beginning with `ios-` for the nine routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
 
 | request | purpose |
 | --- | --- |
@@ -56,10 +56,20 @@ seedctl reserves certificate common names beginning with `ios-` for the eight ro
 | `POST /v1/import?root=…&sub=…` | upload raw .torrent bytes, optionally to a selected destination |
 | `GET /v1/dirs` | browse folders |
 | `GET /v1/items` | filter with `source` and `feed`, sort with `sort_field=published_at&sort_dir=desc` |
+| `POST /v1/items/{id}/layout` | preview the wrapper name, single-file flag and up to 30 file paths without enqueueing |
 | `POST /v1/items/{id}/enqueue` | fetch and enqueue a stored release with optional `root` and `sub` |
 
 run the SeedRemote tests with ⌘U in Xcode. from the repository root, run `go test -tags=sqlite_fts5 ./...` and `./scripts/test-server-certs.sh` to check the server and renewal flow.
 
+## automatic RSS destinations
+
+deploy seedctl first, then tmweb. tmweb publishes the feed categories and show folder overrides to seedctl on its outbound fetch connection. no AI account or extra service is required for the iOS app.
+
+- **movies** selects the movies root directly. other unrecognized feeds leave the picker manual.
+- **TV** uses a matched watchlist folder when available. otherwise the app asks the [on-device Foundation Models framework](https://developer.apple.com/documentation/foundationmodels/generating-content-and-performing-tasks-with-foundation-models) for the show and season. this requires iOS 26 or later and an available Apple Intelligence model. if unavailable, the app recognizes common release names locally and leaves uncertain choices editable. the phone never calls Claude.
+- the phone checks existing TV folders and keeps their spelling. for a new show, use lowercase letters, digits, dots and hyphens. a single episode such as `Example.Show.S03E02` normally goes to `tv/example.show/season3`. seasons already wrapped in the torrent and multi-season packs go under the show folder. leave the season field blank to omit it.
+- opening a TV release fetches the .torrent through tmweb to inspect its layout. seedctl keeps the most recent preview for reuse for up to five minutes. no files start downloading and no folders are created until **add and start**. edit the show and season or choose **browse existing folders** to override. only TV feed enqueues with `create=1` can request a new show or season folder under the configured TV root.
+- with older services, the app recognizes standalone `movies` and `tv` words in feed names and selects existing directories. file layout previews and new folder creation require both service updates.
 
 ## live transfer updates
 

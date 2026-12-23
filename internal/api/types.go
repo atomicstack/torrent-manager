@@ -46,6 +46,8 @@ type TorrentListResponse struct {
 
 // ItemRecord is a single RSS-discovered item on the wire. Times are unix seconds.
 type ItemRecord struct {
+	Category      string `json:"category,omitempty"` // phone only, from the configured feed
+	ShowDir       string `json:"show_dir,omitempty"` // matched TV rule, if any
 	ID            int64  `json:"id,omitempty"`
 	FeedName      string `json:"feed_name"`
 	GUID          string `json:"guid"`
@@ -56,8 +58,8 @@ type ItemRecord struct {
 	PublishedAt   int64  `json:"published_at,omitempty"`
 	FirstSeenAt   int64  `json:"first_seen_at"`
 	LastSeenAt    int64  `json:"last_seen_at"`
-	Enqueued       bool   `json:"enqueued,omitempty"`
-	EnqueueSource  string `json:"enqueue_source,omitempty"` // 'auto' | 'manual' | ''
+	Enqueued      bool   `json:"enqueued,omitempty"`
+	EnqueueSource string `json:"enqueue_source,omitempty"` // 'auto' | 'manual' | ''
 	// EnqueueSaveDir is the absolute on-disk path recorded at enqueue
 	// time. Empty when the row isn't enqueued (or when the enqueue went
 	// through with no explicit save_dir → rtorrent's default download
@@ -100,9 +102,10 @@ type ItemsUpsertResponse struct {
 // Limit/Offset (i.e. the unpaginated row count) — used by the tmweb ui
 // to render the page count and the "N rows matching filter" summary.
 type ItemsListResponse struct {
+	Roots   []string          `json:"roots,omitempty"`   // configured names only, for the phone picker
 	Sources map[string]string `json:"sources,omitempty"` // feed name to safe URL, phone only
-	Items []ItemRecord `json:"items"`
-	Total int          `json:"total,omitempty"`
+	Items   []ItemRecord      `json:"items"`
+	Total   int               `json:"total,omitempty"`
 }
 
 // DirsListResponse is the reply for GET /v1/dirs?root=<name>[&sub=<rel>]. The

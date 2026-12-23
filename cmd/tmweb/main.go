@@ -112,7 +112,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go seedctl.serveFetches(ctx, file.Feeds)
+	go seedctl.serveFetches(ctx, file.Feeds, shows)
 
 	go func() {
 		logger.Info("listening", "addr", *listenAddr, "seedctl_url", *seedctlURL, "feeds", len(feeds))

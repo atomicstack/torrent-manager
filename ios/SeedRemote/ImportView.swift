@@ -17,7 +17,38 @@ struct ImportView: View {
     @State private var busy = false
     @State private var outcome: String?
 
-    private var sub: String { path.joined(separator: "/") }
+    @State private var preparing = true
+    @State private var manual = false
+    @State private var editingTV = false
+    @State private var missingFolder = false
+    @State private var show = ""
+    @State private var season = ""
+    @State private var shows: [String] = []
+    @State private var explanation = ""
+    @State private var step = "loading folders…"
+
+    private var sub: String {
+        if editingTV { return TVFolder(show: show, season: Int(season)).path }
+        return path.joined(separator: "/")
+    }
+
+    private var validFolder: Bool {
+        guard editingTV else { return !missingFolder }
+        let validSeason = season.isEmpty || (Int(season).map { (0...9999).contains($0) } ?? false)
+        return validSeason && (shows.contains(show) || TVRouting.validNewName(show))
+    }
+
+    private var location: Binding<String> {
+        Binding(get: { root }, set: { value in
+            manual = true
+            root = value
+            path = []
+            editingTV = false
+            missingFolder = false
+            explanation = ""
+            error = nil
+        })
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,46 +61,63 @@ struct ImportView: View {
                     }
                 }
                 Section("save to") {
-                    Picker("location", selection: $root) {
+                    Picker("location", selection: location) {
                         Text("rTorrent default").tag("")
                         ForEach(choices, id: \.self) { Text($0) }
-                    }.onChange(of: root) { path = [] }
-                    if !root.isEmpty {
+                    }.disabled(preparing)
+                    if preparing {
+                        ProgressView(step)
+                        if !choices.isEmpty {
+                            Button("choose manually") { manual = true }
+                        }
+                    } else if editingTV {
+                        tvEditor
+                    } else if !root.isEmpty {
                         if !path.isEmpty {
                             Button { path.removeLast() } label: { Label(sub, systemImage: "arrow.turn.up.left") }
                         }
                         if !directories.isEmpty {
                             Menu("open subfolder") {
                                 ForEach(directories, id: \.self) { dir in
-                                    Button(dir) { path.append(dir) }
+                                    Button(dir) {
+                                        path.append(dir)
+                                        missingFolder = false
+                                        explanation = ""
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if missingFolder {
+                    Button("use selected location anyway") {
+                        missingFolder = false
+                        explanation = ""
+                    }
+                }
+                if !explanation.isEmpty {
+                    Text(explanation).font(.footnote).foregroundStyle(.secondary)
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 Button {
                     Task { await upload() }
                 } label: {
                     if busy { ProgressView() } else { Label("add and start", systemImage: "play.fill") }
-                }.disabled(file == nil && item == nil)
+                }.disabled(preparing || !validFolder || (file == nil && item == nil))
             }
             .disabled(busy)
             .interactiveDismissDisabled(busy)
             .navigationTitle(item == nil ? "add torrent" : "enqueue release")
-            .task {
-                choices = roots
-                if item != nil {
-                    do { choices = try await client.snapshot().roots }
-                    catch { self.error = error.localizedDescription }
-                }
+            .task(id: manual) {
+                guard !manual else { preparing = false; return }
+                await prepare()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() }.disabled(busy) }
             }
-            .task(id: [root] + path) {
+            .task(id: [root, String(preparing), String(editingTV)] + path) {
                 directories = []
-                guard !root.isEmpty else { return }
+                guard !preparing, !editingTV, !root.isEmpty else { return }
                 do {
                     let names = try await client.directories(root, sub: sub)
                     if !Task.isCancelled { directories = names }
@@ -90,13 +138,100 @@ struct ImportView: View {
         }
     }
 
+    @ViewBuilder private var tvEditor: some View {
+        TextField("show folder, e.g. the.bear", text: $show)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+        HStack {
+            Text("season")
+            TextField("none", text: $season)
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+        }
+        if validFolder {
+            Label("tv/\(sub)", systemImage: "folder").font(.callout.monospaced())
+        } else {
+            Text("choose an existing show or use lowercase letters, digits, dots and hyphens. leave season blank for a pack.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Button("browse existing folders") { location.wrappedValue = "tv" }
+    }
+
+    private func prepare() async {
+        defer { if !Task.isCancelled { preparing = false } }
+        choices = roots
+        guard let item else { return }
+        if choices.isEmpty {
+            do {
+                choices = try await client.snapshot().roots
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+                return
+            }
+        }
+        guard let category = item.automaticRoot(in: choices) else { return }
+        root = category
+        guard category == "tv" else { return }
+        step = "checking torrent layout…"
+        async let lookup = client.directories("tv", sub: "")
+        let layout = item.category == nil ? nil : try? await client.layout(item)
+        let available = try? await lookup
+        guard !Task.isCancelled else { return }
+        shows = available ?? []
+        var prediction: ShowPrediction?
+        var notes: [String] = []
+        if item.showDir == nil {
+            step = "identifying the show on this iPhone…"
+            do {
+                prediction = try await TVRouting.predict(title: item.title, layout: layout, directories: shows)
+            } catch {
+                notes.append((error as? RemoteError)?.message ?? "on-device AI couldn’t identify this release.")
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let folder = TVRouting.resolve(title: item.title, rule: item.showDir, layout: layout,
+                                       directories: shows, prediction: prediction)
+        show = folder?.show ?? ""
+        season = folder?.season.map(String.init) ?? ""
+        editingTV = item.category != nil
+        if !editingTV {
+            if shows.contains(show) {
+                path = [show]
+                if let number = folder?.season {
+                    let names = try? await client.directories("tv", sub: show)
+                    guard !Task.isCancelled else { return }
+                    if let existing = names?.first(where: { TVRouting.seasonNumber($0) == number }) {
+                        path.append(existing)
+                    } else {
+                        missingFolder = true
+                        notes.append("season\(number) is missing. this server only supports existing folders.")
+                    }
+                }
+            } else {
+                missingFolder = true
+                if let folder { notes.append("suggested tv/\(folder.path).") }
+                notes.append("no matching folder found. choose an existing folder.")
+            }
+        }
+        if folder == nil && editingTV {
+            notes.append("enter the show folder or browse for it.")
+        } else if folder != nil && item.showDir != nil {
+            notes.append("matched your watchlist.")
+        } else if folder != nil && prediction == nil {
+            notes.append("suggested from the release name.")
+        } else if folder != nil {
+            notes.append("identified on this iPhone.")
+        }
+        if layout == nil && !missingFolder { notes.append("couldn’t check the file layout. verify the season.") }
+        if available == nil { notes.append("couldn’t check existing folders.") }
+        explanation = notes.joined(separator: " ")
+    }
+
     private func upload() async {
         busy = true
         defer { busy = false }
         do {
             let added: Bool
             if let item {
-                added = try await client.enqueue(item, root: root, sub: sub)
+                added = try await client.enqueue(item, root: root, sub: sub, create: editingTV)
             } else if let file {
                 added = try await client.add(file, root: root, sub: sub)
             } else { return }

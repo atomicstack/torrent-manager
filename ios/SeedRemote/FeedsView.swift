@@ -114,7 +114,7 @@ struct FeedsView: View {
             }
             .refreshable { await refresh() }
             .sheet(item: $selected, onDismiss: { Task { await refresh() } }) { item in
-                ImportView(client: client, item: item)
+                ImportView(client: client, roots: page?.roots ?? [], item: item)
             }
         }
     }

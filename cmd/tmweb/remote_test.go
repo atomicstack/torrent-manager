@@ -24,7 +24,7 @@ func TestRemoteFetch(t *testing.T) {
 		_, _ = w.Write([]byte("torrent"))
 	}))
 	defer tracker.Close()
-	feed := watchlist.Feed{Name: "one", URL: tracker.URL + "/rss", CookieEnv: "TEST_COOKIE"}
+	feed := watchlist.Feed{Name: "one", Category: "movies", URL: tracker.URL + "/rss", CookieEnv: "TEST_COOKIE"}
 	for _, tc := range []struct{ name, link, want string }{
 		{"same origin", tracker.URL + "/file", "torrent"},
 		{"redirect", tracker.URL + "/redirect", ""},
@@ -37,6 +37,10 @@ func TestRemoteFetch(t *testing.T) {
 				assert.Empty(t, r.Header.Get("Cookie"))
 				switch r.URL.Path {
 				case "/v1/fetch/next":
+					assert.Equal(t, "1", r.URL.Query().Get("catalog"))
+					var posted struct{ Categories map[string]string }
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
+					assert.Equal(t, "movies", posted.Categories["one"])
 					_ = json.NewEncoder(w).Encode(api.FetchRequest{ID: "test", Feed: "one", Link: tc.link})
 				case "/v1/fetch/test":
 					data, _ := io.ReadAll(r.Body)
@@ -49,7 +53,7 @@ func TestRemoteFetch(t *testing.T) {
 			}))
 			defer relay.Close()
 			s := NewSeedctl(relay.URL, relay.Client())
-			require.NoError(t, s.fetchOnce(t.Context(), []watchlist.Feed{feed}, tracker.Client().Transport))
+			require.NoError(t, s.fetchOnce(t.Context(), []watchlist.Feed{feed}, nil, tracker.Client().Transport))
 			require.Len(t, done, 1)
 			assert.Equal(t, tc.want, <-done)
 		})

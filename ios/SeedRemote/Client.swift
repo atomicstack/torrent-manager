@@ -47,6 +47,7 @@ struct TransferStream {
 struct FeedItem: Decodable, Identifiable {
     let id: Int64
     let title, feedName: String
+    let category, showDir: String?
     let firstSeenAt: TimeInterval
     let publishedAt: TimeInterval?
     let totalBytes: Int64?
@@ -56,6 +57,7 @@ struct FeedItem: Decodable, Identifiable {
 
 struct FeedPage: Decodable {
     let items: [FeedItem]
+    let roots: [String]?
     let sources: [String: String]?
     let total: Int?
 }
@@ -197,10 +199,14 @@ final class Client {
         ])).dirs
     }
 
-    func enqueue(_ item: FeedItem, root: String, sub: String) async throws -> Bool {
+    func layout(_ item: FeedItem) async throws -> TorrentLayout {
+        try Self.decode(TorrentLayout.self, from: await request("v1/items/\(item.id)/layout", post: true))
+    }
+
+    func enqueue(_ item: FeedItem, root: String, sub: String, create: Bool = false) async throws -> Bool {
         struct Result: Decodable { let added: Bool }
         return try Self.decode(Result.self, from: await request("v1/items/\(item.id)/enqueue",
-            query: ["root": root, "sub": sub], post: true)).added
+            query: ["root": root, "sub": sub, "create": create ? "1" : "0"], post: true)).added
     }
 
     func add(_ file: Data, root: String, sub: String) async throws -> Bool {

@@ -13,14 +13,16 @@ import (
 	"time"
 
 	"github.com/atomicstack/torrent-manager/internal/api"
+	"github.com/atomicstack/torrent-manager/internal/feed"
+	"github.com/atomicstack/torrent-manager/internal/savedir"
 	"github.com/atomicstack/torrent-manager/internal/watchlist"
 )
 
 // Poll over the existing outbound service connection. No public tmweb port
 // or copy of tracker credentials on the seed host is needed.
-func (s *Seedctl) serveFetches(ctx context.Context, feeds []watchlist.Feed) {
+func (s *Seedctl) serveFetches(ctx context.Context, feeds []watchlist.Feed, shows []feed.ShowRule) {
 	for ctx.Err() == nil {
-		if s.fetchOnce(ctx, feeds, http.DefaultTransport) != nil {
+		if s.fetchOnce(ctx, feeds, shows, http.DefaultTransport) != nil {
 			select {
 			case <-ctx.Done():
 				return
@@ -30,14 +32,28 @@ func (s *Seedctl) serveFetches(ctx context.Context, feeds []watchlist.Feed) {
 	}
 }
 
-func (s *Seedctl) fetchOnce(ctx context.Context, feeds []watchlist.Feed, transport http.RoundTripper) error {
+func (s *Seedctl) fetchOnce(ctx context.Context, feeds []watchlist.Feed, shows []feed.ShowRule, transport http.RoundTripper) error {
 	poll, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	sources, err := json.Marshal(feedSources(feeds))
+	catalog := api.FeedCatalog{Sources: feedSources(feeds), Categories: make(map[string]string), Shows: make(map[string]string)}
+	for _, f := range feeds {
+		catalog.Categories[f.Name] = f.Category
+	}
+	for _, show := range shows {
+		if show.Category != "tv" {
+			continue
+		}
+		name := show.Directory
+		if name == "" {
+			name = savedir.NormaliseShow(show.Name)
+		}
+		catalog.Shows[show.Name] = name
+	}
+	sources, err := json.Marshal(catalog)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(poll, http.MethodPost, s.base+"/v1/fetch/next", bytes.NewReader(sources))
+	req, err := http.NewRequestWithContext(poll, http.MethodPost, s.base+"/v1/fetch/next?catalog=1", bytes.NewReader(sources))
 	if err != nil {
 		return err
 	}

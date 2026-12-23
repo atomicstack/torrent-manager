@@ -180,7 +180,26 @@ func (h *handler) postTorrent(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "save dir outside configured roots", 400)
 			return
 		}
-		if err := os.MkdirAll(saveDir, 0o775); err != nil {
+		if isPhone(r) && r.URL.Query().Get("create") == "1" {
+			// Recheck after the asynchronous tracker fetch and confine creation
+			// to the open TV root even if its contents change concurrently.
+			sub := r.URL.Query().Get("sub")
+			root := h.roots["tv"]
+			if !validTVPath(root, sub) || filepath.Join(root, sub) != saveDir {
+				http.Error(w, "invalid TV destination", 400)
+				return
+			}
+			base, err := os.OpenRoot(root)
+			if err != nil {
+				http.Error(w, "TV root unavailable", 500)
+				return
+			}
+			defer base.Close()
+			if err := base.MkdirAll(sub, 0o775); err != nil || !existingSubdir(root, sub) {
+				http.Error(w, "could not create TV folder", 500)
+				return
+			}
+		} else if err := os.MkdirAll(saveDir, 0o775); err != nil {
 			slog.Error("mkdir save_dir", "dir", saveDir, "err", err)
 			http.Error(w, "mkdir save_dir failed", 500)
 			return
@@ -255,8 +274,9 @@ func parseEnqueuedFilter(s string) itemsdb.EnqueuedFilter {
 func (h *handler) listItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var sources map[string]string
-	if snapshot := h.fetch.sources.Load(); snapshot != nil && isPhone(r) {
-		sources = *snapshot
+	catalog := h.fetch.catalog.Load()
+	if catalog != nil && isPhone(r) {
+		sources = catalog.Sources
 	}
 	var feeds []string
 	if source := q.Get("source"); source != "" {
@@ -290,16 +310,25 @@ func (h *handler) listItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	records := itemRowsToRecords(rows)
+	var roots []string
 	if isPhone(r) {
+		roots = h.rootNames()
 		// GUIDs can fall back to tracker URLs, including passkeys.
 		for i := range records {
 			records[i].Link, records[i].GUID = "", ""
+			if catalog != nil {
+				records[i].Category = catalog.Categories[records[i].FeedName]
+				if records[i].Category == "tv" {
+					records[i].ShowDir = catalog.Shows[records[i].MatchedRule]
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, api.ItemsListResponse{
 		Items:   records,
 		Total:   total,
 		Sources: sources,
+		Roots:   roots,
 	})
 }
 

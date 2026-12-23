@@ -18,3 +18,11 @@ type TransfersResponse struct {
 	Transfers []Transfer `json:"transfers"`
 	Roots     []string   `json:"roots"`
 }
+
+// FeedCatalog is the credential-free routing information tmweb sends with
+// each fetch poll. Only a matching show's name is exposed to the phone.
+type FeedCatalog struct {
+	Sources    map[string]string `json:"sources"`
+	Categories map[string]string `json:"categories"`
+	Shows      map[string]string `json:"shows"`
+}

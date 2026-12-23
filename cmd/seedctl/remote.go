@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/atomicstack/torrent-manager/internal/api"
 	"github.com/atomicstack/torrent-manager/internal/itemsdb"
+	"github.com/atomicstack/torrent-manager/internal/torrent"
 )
 
 // The TLS listener verifies the issuing CA before dispatch. Reserve ios-
@@ -30,7 +33,8 @@ func (h *handler) registerRemote(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/torrents/{hash}/start", h.setRunning(true))
 	mux.HandleFunc("POST /v1/torrents/{hash}/stop", h.setRunning(false))
 	mux.HandleFunc("POST /v1/import", h.importTorrent)
-	mux.HandleFunc("POST /v1/items/{id}/enqueue", h.enqueueItem)
+	mux.HandleFunc("POST /v1/items/{id}/enqueue", func(w http.ResponseWriter, r *http.Request) { h.feedItem(w, r, false) })
+	mux.HandleFunc("POST /v1/items/{id}/layout", func(w http.ResponseWriter, r *http.Request) { h.feedItem(w, r, true) })
 }
 
 // Only accept existing directories the picker can list. Do not follow a
@@ -82,9 +86,44 @@ func (h *handler) setRunning(running bool) http.HandlerFunc {
 	}
 }
 
-func (h *handler) destination(r *http.Request) (string, bool) {
+var (
+	newShow   = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)
+	newSeason = regexp.MustCompile(`^season(0|[1-9][0-9]{0,3})$`)
+)
+
+// New RSS paths are one show and optionally one season. Preserve the exact
+// spelling of existing show folders. Reject links, including dangling ones.
+func validTVPath(root, sub string) bool {
+	if root == "" || !validSubdir(sub) {
+		return false
+	}
+	show, season, nested := strings.Cut(sub, "/")
+	if nested && !newSeason.MatchString(season) {
+		return false
+	}
+	for i, part := range strings.Split(sub, "/") {
+		root = filepath.Join(root, part)
+		info, err := os.Lstat(root)
+		if os.IsNotExist(err) {
+			if i == 0 && (len(show) > 120 || !newShow.MatchString(show)) {
+				return false
+			}
+		} else if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *handler) destination(r *http.Request, rss bool) (string, bool) {
 	q := r.URL.Query()
 	root, sub := q.Get("root"), q.Get("sub")
+	if q.Get("create") == "1" {
+		if !rss || root != "tv" || !validTVPath(h.roots[root], sub) {
+			return "", false
+		}
+		return filepath.Join(h.roots[root], sub), true
+	}
 	dir := ""
 	if root != "" || sub != "" {
 		dir = h.roots[root]
@@ -99,7 +138,7 @@ func (h *handler) destination(r *http.Request) (string, bool) {
 // importTorrent accepts a file from an interactive client. Resolve the
 // destination from server-owned roots and derive the hash from the file.
 func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
-	dir, ok := h.destination(r)
+	dir, ok := h.destination(r, false)
 	if !ok {
 		http.Error(w, "invalid destination", 400)
 		return
@@ -113,10 +152,10 @@ func (h *handler) importTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body", 400)
 		return
 	}
-	h.addFile(w, r, body, dir, nil)
+	h.addFile(w, r, body, dir, nil, false)
 }
 
-func (h *handler) addFile(w http.ResponseWriter, r *http.Request, body []byte, dir string, item *itemsdb.Item) {
+func (h *handler) addFile(w http.ResponseWriter, r *http.Request, body []byte, dir string, item *itemsdb.Item, preview bool) {
 	mi, err := metainfo.Load(bytes.NewReader(body))
 	if err != nil || len(mi.InfoBytes) == 0 {
 		http.Error(w, "invalid torrent", 400)
@@ -132,7 +171,26 @@ func (h *handler) addFile(w http.ResponseWriter, r *http.Request, body []byte, d
 			http.Error(w, "torrent does not match feed", 422)
 			return
 		}
-		if err := h.saveFeedMeta(r.Context(), item, hash, body); err != nil {
+		meta, err := torrent.Parse(body)
+		if err != nil {
+			http.Error(w, "invalid torrent layout", 422)
+			return
+		}
+		if preview {
+			sample := meta.Files[:min(30, len(meta.Files))]
+			files := make([]string, 0, len(sample))
+			for _, f := range sample {
+				files = append(files, f.Path)
+			}
+			h.fetch.preview.Store(&previewFile{id: item.ID, link: item.Link, data: body, expires: time.Now().Add(5 * time.Minute)})
+			writeJSON(w, 200, struct {
+				Name       string   `json:"name"`
+				SingleFile bool     `json:"single_file"`
+				Files      []string `json:"files"`
+			}{meta.Name, meta.SingleFile, files})
+			return
+		}
+		if err := h.items.SetMeta(r.Context(), api.ItemMetaRequest{FeedName: item.FeedName, GUID: item.GUID, InfoHash: strings.ToUpper(hash), TotalBytes: meta.TotalBytes, FileCount: meta.FileCount, DirCount: meta.DirCount()}); err != nil {
 			http.Error(w, "could not save torrent metadata", 500)
 			return
 		}
