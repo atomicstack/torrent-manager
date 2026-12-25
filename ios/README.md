@@ -37,7 +37,7 @@ both paths use Bash, OpenSSL and jq. set `CERTS_DIR` to the original checkout's 
 
 ## use the app
 
-- **transfers** receives live changes while the tab is active. it reconnects with a fresh snapshot after interruptions. pull down to reconnect manually. search by name, filter by state, use the sort menu opposite the status filter for **activity**, **name** or **date added** (newest first), or tap a transfer to inspect its path and start or stop it. the sort choice persists. date added uses rTorrent’s addtime field with its start timestamp as a fallback. stopping keeps the files.
+- **transfers** receives live changes while the tab is active. a bar under the rate summary shows seed host disk space, refreshed once a minute. it turns orange below 100 GiB free and red below 25 GiB, and hides when seedctl has no recent reading. it reconnects with a fresh snapshot after interruptions. pull down to reconnect manually. search by name, filter by state, use the sort menu opposite the status filter for **activity**, **name** or **date added** (newest first), or tap a transfer to inspect its path and start or stop it. the sort choice persists. date added uses rTorrent’s addtime field with its start timestamp as a fallback. stopping keeps the files.
 - **+** imports a .torrent file up to 8 MiB. choose the rTorrent default or an existing folder under a configured root. **add and start** submits it as a manual enqueue. seedctl computes the info hash and reports duplicates.
 - **feeds** searches RSS history, including queued items and matched rules. tap **all sources** to search and filter by source URL or named feed. the picker omits query strings, credentials and unrecognized URL paths. source filters apply before pagination and combine with search and queue state. use **sort by** to switch from relevance to **date published** (newest first). without a search, the default is **first seen**. the choice persists. entries with no publication date use their first-seen time and are labeled accordingly. older entries gain publication dates when tmgr sees them again in a feed.
 - swipe left on a release or open it and tap **enqueue**. review the suggested destination and tap **add and start**. tmweb fetches the .torrent from the configured HTTPS feed origin. cross-origin links and redirects are refused. if tmweb is unavailable, retry when it is back online. no pending download is retained for later execution.
@@ -45,7 +45,7 @@ both paths use Bash, OpenSSL and jq. set `CERTS_DIR` to the original checkout's 
 
 ## API and verification
 
-seedctl reserves certificate common names beginning with `ios-` for the nine routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
+seedctl reserves certificate common names beginning with `ios-` for the ten routes below. the server withholds tracker links and GUIDs and denies other routes, including restart, export and completion acknowledgement.
 
 | request | purpose |
 | --- | --- |
@@ -55,6 +55,7 @@ seedctl reserves certificate common names beginning with `ios-` for the nine rou
 | `POST /v1/torrents/{hash}/stop` | stop a transfer |
 | `POST /v1/import?root=…&sub=…` | upload raw .torrent bytes, optionally to a selected destination |
 | `GET /v1/dirs` | browse folders |
+| `GET /v1/disk` | seed host disk size, free space and sample time |
 | `GET /v1/items` | filter with `source` and `feed`, sort with `sort_field=published_at&sort_dir=desc` |
 | `POST /v1/items/{id}/layout` | preview the wrapper name, single-file flag and up to 30 file paths without enqueueing |
 | `POST /v1/items/{id}/enqueue` | fetch and enqueue a stored release with optional `root` and `sub` |

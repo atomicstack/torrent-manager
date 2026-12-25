@@ -256,6 +256,21 @@ someone later cleaned up from one that worked.
   endpoint relies on this — don't add a wrapper without `Unwrap`/`Flush`.
 - the broker url must be an ip: k3s pods can't resolve mDNS `.local` names.
 
+### disk space bar
+
+- seedctl's `diskMonitor` (`cmd/seedctl/disk.go`) statfs-es the download
+  roots + the items db directory every 60s and serves the reading with the
+  least free space at `GET /v1/disk` (503 until the first sample; allowed
+  for `ios-` certs).
+- tmweb's header loads `/api/disk` via htmx (on load + every 60s) and the
+  ios transfers tab polls the same seedctl route.
+- **levels follow free bytes, not percent** — the ~9 TiB disk normally sits
+  near 99% full. amber < 100 GiB, red < 25 GiB. the constants are duplicated
+  in `cmd/tmweb/disk.go` and `ios/SeedRemote/DiskBar.swift`; change both.
+- both clients hide the bar when the reading is missing or older than 5 min.
+- there is no alerting yet: a full disk still fails silently unless someone
+  looks at the bar.
+
 ### torrent cache
 
 `cmd/tmweb/torrentcache.go` — in-memory ttl cache bridging the classify
