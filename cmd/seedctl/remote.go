@@ -30,6 +30,7 @@ func (h *handler) registerRemote(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/transfers/stream", h.transferStream)
 	mux.HandleFunc("GET /v1/items", h.listItems)
 	mux.HandleFunc("GET /v1/dirs", h.listDirs)
+	mux.HandleFunc("GET /v1/disk", h.diskUsage)
 	mux.HandleFunc("POST /v1/torrents/{hash}/start", h.setRunning(true))
 	mux.HandleFunc("POST /v1/torrents/{hash}/stop", h.setRunning(false))
 	mux.HandleFunc("POST /v1/import", h.importTorrent)

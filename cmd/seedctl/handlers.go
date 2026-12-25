@@ -45,17 +45,20 @@ type handler struct {
 	hub   *completionHub
 	live  transferHub
 	fetch fetchRelay
+	// disk is the cached filesystem usage reading served at GET /v1/disk.
+	// nil (tests, callers without a monitor) makes that route answer 503.
+	disk *diskMonitor
 }
 
 func newHandler(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, roots map[string]string) http.Handler {
-	return newHandlerWithHub(c, items, restartCh, roots, newCompletionHub())
+	return newHandlerWithHub(c, items, restartCh, roots, newCompletionHub(), nil)
 }
 
 // newHandlerWithHub is newHandler sharing a completion hub with the detector
 // goroutine main runs alongside the server.
-func newHandlerWithHub(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, roots map[string]string, hub *completionHub) http.Handler {
+func newHandlerWithHub(c rtorrentClient, items *itemsdb.DB, restartCh chan<- struct{}, roots map[string]string, hub *completionHub, disk *diskMonitor) http.Handler {
 	mux := http.NewServeMux()
-	h := &handler{c: c, items: items, restartCh: restartCh, roots: roots, hub: hub}
+	h := &handler{c: c, items: items, restartCh: restartCh, roots: roots, hub: hub, disk: disk}
 	h.fetch.next = make(chan api.FetchRequest)
 	mux.HandleFunc("GET /v1/fetch/next", h.fetch.nextFetch)
 	mux.HandleFunc("POST /v1/fetch/next", h.fetch.nextFetch)

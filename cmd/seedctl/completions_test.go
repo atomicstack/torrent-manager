@@ -112,7 +112,7 @@ func TestCompletionStream_ReplayThenLive(t *testing.T) {
 	require.NoError(t, err)
 
 	hub := newCompletionHub()
-	srv := httptest.NewServer(withLogging(withGzip(newHandlerWithHub(&stubClient{}, db, nil, nil, hub))))
+	srv := httptest.NewServer(withLogging(withGzip(newHandlerWithHub(&stubClient{}, db, nil, nil, hub, nil))))
 	t.Cleanup(srv.Close)
 
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

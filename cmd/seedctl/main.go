@@ -85,13 +85,20 @@ func main() {
 
 	restartCh := make(chan struct{}, 1)
 	hub := newCompletionHub()
+	diskPaths := []string{filepath.Dir(cfg.ItemsDB)}
+	for _, p := range cfg.Roots {
+		if p != "" {
+			diskPaths = append(diskPaths, p)
+		}
+	}
+	disk := newDiskMonitor(diskPaths)
 	srv := &http.Server{
 		Addr: cfg.Listen,
 		// withLogging wraps the outside so req_bytes/resp_bytes count actual
 		// wire bytes (post-gzip). withGzip decompresses request bodies sent
 		// with Content-Encoding: gzip and compresses responses when the client
 		// advertises Accept-Encoding: gzip.
-		Handler:           withLogging(withGzip(newHandlerWithHub(client, items, restartCh, cfg.Roots, hub))),
+		Handler:           withLogging(withGzip(newHandlerWithHub(client, items, restartCh, cfg.Roots, hub, disk))),
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -124,6 +131,7 @@ func main() {
 
 	detector := &completionDetector{c: client, items: items, hub: hub, now: time.Now}
 	go detector.run(ctx, completionPollInterval)
+	go disk.run(ctx, diskPollInterval)
 
 	shouldRestart := false
 	select {

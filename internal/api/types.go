@@ -44,6 +44,15 @@ type TorrentListResponse struct {
 	Torrents []TorrentEntry `json:"torrents"`
 }
 
+// DiskUsage is seedctl's latest filesystem reading, returned by GET /v1/disk.
+// FreeBytes is what an unprivileged process can still write. CheckedAt is
+// unix seconds; clients treat an old value as stale.
+type DiskUsage struct {
+	TotalBytes int64 `json:"total_bytes"`
+	FreeBytes  int64 `json:"free_bytes"`
+	CheckedAt  int64 `json:"checked_at"`
+}
+
 // ItemRecord is a single RSS-discovered item on the wire. Times are unix seconds.
 type ItemRecord struct {
 	Category      string `json:"category,omitempty"` // phone only, from the configured feed
