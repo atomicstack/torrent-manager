@@ -399,6 +399,7 @@ func newMux(
 	mux.HandleFunc("POST /api/enqueue", h.enqueueDo)
 	mux.HandleFunc("GET /api/dir-completions", h.dirCompletions)
 	mux.HandleFunc("GET /api/import-form", h.importForm)
+	mux.HandleFunc("GET /api/disk", h.disk)
 	mux.HandleFunc("POST /api/import", h.importDo)
 	mux.Handle("GET /static/", staticHandler())
 	return mux

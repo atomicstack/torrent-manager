@@ -35,6 +35,7 @@ var funcMap = template.FuncMap{
 // by htmx after each search; confirm is the modal fragment swapped into the
 // #modal portal div by the enqueue-confirm flow.
 type renderer struct {
+	disk          *template.Template // header disk-space bar fragment
 	layout        *template.Template
 	rows          *template.Template
 	pagination    *template.Template
@@ -112,7 +113,12 @@ func newRenderer() (*renderer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse torrent_meta: %w", err)
 	}
+	disk, err := template.New("_disk.html").Funcs(funcMap).ParseFS(templatesFS, "templates/_disk.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse disk: %w", err)
+	}
 	return &renderer{
+		disk:           disk,
 		layout:         layout,
 		rows:           rows,
 		pagination:     pagination,

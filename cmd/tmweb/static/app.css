@@ -5,6 +5,7 @@
   --accent: #0a58ca;
   --border: #ddd;
   --manual: #a15c07;
+  --crit: #c62828;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -14,6 +15,7 @@
     --accent: #6ea8fe;
     --border: #333;
     --manual: #e0a458;
+    --crit: #ef5350;
   }
 }
 
@@ -52,6 +54,35 @@ header h1 {
   cursor: pointer;
 }
 .header-action:hover { color: var(--accent); text-decoration: underline; }
+
+/* seedbox disk space, right-aligned in the title row. the fill colour is
+   driven by free space (not percent): ok / warn < 100 GiB / crit < 25 GiB. */
+#disk { float: right; }
+.disk {
+  font-size: 0.8rem;
+  font-weight: normal;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.disk-bar {
+  display: inline-block;
+  width: 80px;
+  height: 6px;
+  margin: 0 0.3rem;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.disk-bar > span { display: block; height: 100%; background: var(--accent); }
+.disk-warn .disk-bar > span { background: var(--manual); }
+.disk-crit .disk-bar > span { background: var(--crit); }
+.disk-warn { color: var(--manual); }
+.disk-crit { color: var(--crit); }
+/* phones: keep the title row on one line. */
+@media (max-width: 480px) {
+  .disk-bar { width: 36px; }
+}
 
 .search-bar {
   display: flex;

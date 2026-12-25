@@ -11,7 +11,8 @@
   <header>
     <h1>torrents <a href="#" class="header-action"
         hx-get="/api/import-form" hx-target="#modal" hx-swap="innerHTML"
-        onclick="event.preventDefault()">import torrent</a></h1>
+        onclick="event.preventDefault()">import torrent</a>
+        <span id="disk" hx-get="/api/disk" hx-trigger="load, every 60s" hx-swap="innerHTML"></span></h1>
     <form id="search" class="search-bar"
           hx-get="/api/search"
           hx-trigger="input changed delay:250ms from:input[type=search],
