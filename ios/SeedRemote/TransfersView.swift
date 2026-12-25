@@ -27,6 +27,7 @@ struct TransfersView: View {
     let client: Client
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: Snapshot?
+    @State private var disk: DiskUsage?
     @State private var search = ""
     @State private var filter = "all"
     @State private var error: String?
@@ -58,6 +59,7 @@ struct TransfersView: View {
                             Divider()
                             metric("up", value: rows.reduce(0) { $0 + $1.up }, icon: "arrow.up", color: .teal)
                         }.padding(.vertical, 6)
+                        if let disk, disk.isUsable() { DiskBar(usage: disk) }
                     } header: {
                         Text("\(snapshot.transfers.count) transfers · \(client.server.host ?? "")")
                             .textCase(nil)
@@ -129,6 +131,20 @@ struct TransfersView: View {
         .task(id: phase == .active ? revision : nil) {
             guard phase == .active else { return }
             await followTransfers()
+        }
+        .task(id: phase == .active ? revision : nil) {
+            guard phase == .active else { return }
+            await followDisk()
+        }
+    }
+
+    // Disk usage changes slowly, so poll once a minute while the tab is
+    // active. A failure (older seedctl, no reading yet) keeps the last value;
+    // DiskBar hides itself once that goes stale.
+    private func followDisk() async {
+        while !Task.isCancelled {
+            if let update = try? await client.disk(), !Task.isCancelled { disk = update }
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
         }
     }
 

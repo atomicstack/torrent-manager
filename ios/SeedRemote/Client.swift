@@ -182,6 +182,10 @@ final class Client {
         _ = try await request("v1/torrents/\(transfer.hash)/\(action)", post: true)
     }
 
+    func disk() async throws -> DiskUsage {
+        try Self.decode(DiskUsage.self, from: await request("v1/disk"))
+    }
+
     static let pageSize = 50
 
     func feed(_ text: String, _ filter: FeedFilter, source: FeedSelection, offset: Int, sort: FeedSort) async throws -> FeedPage {

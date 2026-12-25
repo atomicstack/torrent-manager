@@ -97,4 +97,40 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(page.items.first?.feedName, "one")
         XCTAssertEqual(page.items.first?.firstSeenAt, 123)
     }
+
+    func testDiskDecodeAndLevels() throws {
+        let gib: Int64 = 1 << 30
+        func usage(free: Int64) throws -> DiskUsage {
+            try Client.decode(DiskUsage.self, from: Data(
+                #"{"total_bytes":10000000000000,"free_bytes":\#(free),"checked_at":1700000000}"#.utf8))
+        }
+        let full = try usage(free: 4 * gib)
+        XCTAssertEqual(full.totalBytes, 10_000_000_000_000)
+        XCTAssertEqual(full.freeBytes, 4 * gib)
+        XCTAssertEqual(full.checkedAt, 1_700_000_000)
+        XCTAssertEqual(full.level, .crit)
+        XCTAssertGreaterThan(full.usedFraction, 0.99)
+        XCTAssertLessThanOrEqual(full.usedFraction, 1)
+        XCTAssertEqual(try usage(free: 25 * gib - 1).level, .crit)
+        XCTAssertEqual(try usage(free: 25 * gib).level, .warn)
+        XCTAssertEqual(try usage(free: 100 * gib - 1).level, .warn)
+        XCTAssertEqual(try usage(free: 100 * gib).level, .ok)
+    }
+
+    func testDiskFractionClamped() {
+        XCTAssertEqual(DiskUsage(totalBytes: 100, freeBytes: 200, checkedAt: 0).usedFraction, 0)
+        XCTAssertEqual(DiskUsage(totalBytes: 0, freeBytes: 0, checkedAt: 0).usedFraction, 0)
+        XCTAssertEqual(DiskUsage(totalBytes: 100, freeBytes: -5, checkedAt: 0).usedFraction, 1)
+        XCTAssertEqual(DiskUsage(totalBytes: 100, freeBytes: 25, checkedAt: 0).usedFraction, 0.75)
+    }
+
+    func testDiskFreshness() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        func usage(age: TimeInterval, total: Int64 = 100) -> DiskUsage {
+            DiskUsage(totalBytes: total, freeBytes: 10, checkedAt: now.timeIntervalSince1970 - age)
+        }
+        XCTAssertTrue(usage(age: 240).isUsable(at: now))
+        XCTAssertFalse(usage(age: 360).isUsable(at: now))
+        XCTAssertFalse(usage(age: 0, total: 0).isUsable(at: now))
+    }
 }
