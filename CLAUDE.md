@@ -244,7 +244,8 @@ someone later cleaned up from one that worked.
   both null — a handful of scgi calls. state machine lives in
   `internal/itemsdb/completions.go`: pending → completed (streamed until
   acked) → notified. a hash rtorrent no longer knows is retired without an
-  announcement. re-enqueueing a hash resets it to pending.
+  announcement. re-enqueueing a hash starts a new round, which is pending
+  (see "download history" below).
 - the migration that added these columns backfilled `notified_at` on every
   existing row, so only enqueues made after it are ever announced.
 - the stream subscribes before reading the backlog, so a completion can be
@@ -255,6 +256,33 @@ someone later cleaned up from one that worked.
   `http.ResponseController.Flush` reaches the connection. any new streaming
   endpoint relies on this — don't add a wrapper without `Unwrap`/`Flush`.
 - the broker url must be an ip: k3s pods can't resolve mDNS `.local` names.
+
+### download history
+
+- `enqueues` holds **one row per download round**, not one per torrent: a
+  torrent can be downloaded, deleted from rtorrent and downloaded again. a
+  round is *open* while `removed_at` is null; a partial unique index allows
+  at most one open round per `info_hash`. **"enqueued" everywhere (list
+  filter, badges, the phone) means an open round exists** — never query
+  `enqueues` by hash without deciding whether you want the open round or all
+  of them.
+- never delete or overwrite a round to change state. `RecordEnqueue` closes
+  a still-open round and inserts a new one; `MarkRemoved` closes one.
+- seedctl's `removalDetector` (`cmd/seedctl/removals.go`) compares open
+  rounds with rtorrent's torrent list every 60s and closes a round once its
+  hash has been missing on two consecutive checks. an rtorrent error or an
+  empty listing is ignored. `removed_at` is therefore "when seedctl
+  noticed", not when the torrent was deleted — every round that was already
+  stale when this shipped (2026-12-26) carries that date.
+- **auto enqueues are refused for a hash with any earlier round**
+  (`added:false`); tmgr counts that as skipped. only a manual source starts
+  round two. a hand-rolled `POST /v1/torrents` (e.g. the wedge cure: erase +
+  re-post) must send `X-Enqueue-Source: manual`, or it is refused once the
+  removal has been noticed.
+- items carry `downloads` (round count) and `removed_at`; rounds are listed
+  at `GET /v1/enqueues?hash=`. tmweb shows a "removed" badge, lists the
+  rounds in the enqueue dialogs and labels the button "re-enqueue". the ios
+  app only knows `enqueued`, so removed items simply look available there.
 
 ### disk space bar
 
