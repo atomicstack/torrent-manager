@@ -618,6 +618,7 @@ type confirmRuleData struct {
 	Completions []string
 	Meta        *torrentMeta
 	OOB         bool
+	History     []historyRow
 }
 
 // confirmRuleMatched is the original rule-matched path: re-derive the
@@ -648,6 +649,7 @@ func (h *handler) confirmRuleMatched(w http.ResponseWriter, ctx context.Context,
 		SaveDir:     h.stripPrefix(saveDir),
 		CommonRoot:  h.commonRoot,
 		Completions: h.collectCompletions(ctx),
+		History:     h.historyRows(h.enqueueRounds(ctx, it)),
 	}
 	// meta on the seedctl items row is the persistent cache — populated by
 	// tmgr after auto-enqueue + by tmweb after ✨ classify or manual
@@ -688,6 +690,7 @@ type confirmNoRuleData struct {
 	Completions     []string
 	Meta            *torrentMeta
 	OOB             bool
+	History         []historyRow
 }
 
 // torrentMeta is the lightweight view the modal needs once we've fetched
@@ -746,8 +749,14 @@ func (h *handler) confirmNoRule(w http.ResponseWriter, ctx context.Context, it a
 	// recorded rather than a proposed dir. covers items backfilled from
 	// rtorrent's session as well as anything tmgr/tmweb auto-enqueued
 	// previously.
+	rounds := h.enqueueRounds(ctx, it)
+	data.History = h.historyRows(rounds)
 	if it.Enqueued && it.EnqueueSaveDir != "" {
 		data.ProposedSaveDir = h.stripPrefix(it.EnqueueSaveDir)
+	} else if prev := previousSaveDir(it, rounds); prev != "" {
+		// downloaded before and removed since: offer the place it lived
+		// last time instead of guessing again.
+		data.ProposedSaveDir = h.stripPrefix(prev)
 	} else {
 		switch category {
 		case "movies":

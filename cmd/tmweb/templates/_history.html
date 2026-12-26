@@ -1,0 +1,21 @@
+{{define "_history.html"}}
+{{- if or .Item.Enqueued .Item.Downloads}}
+<div class="history">
+  <p class="modal-note">
+    {{- if .Item.Enqueued}}already in rtorrent, so there is nothing to enqueue.
+    {{- else}}downloaded before and removed since. re-enqueue downloads it again.{{end -}}
+  </p>
+  {{- if .History}}
+  <ol class="history-list">
+    {{- range .History}}
+    <li><span class="mono">{{.Enqueued}}</span>
+      <span class="badge badge-{{.Source}}">{{.Source}}</span>
+      {{- if .SaveDir}} <span class="mono">{{.SaveDir}}</span>{{end}}
+      · {{if .Open}}in rtorrent now{{else}}removed {{.Removed}}{{end}}
+      {{- if .Completed}} · finished {{.Completed}}{{end}}</li>
+    {{- end}}
+  </ol>
+  {{- end}}
+</div>
+{{- end}}
+{{end}}

@@ -13,6 +13,8 @@
       {{- else if eq .EnqueueSource "manual"}}
       <span class="badge badge-manual" title="enqueued by hand from the web ui">manual</span>
       {{- end}}
+    {{else if .Downloads}}
+      <span class="badge badge-removed" title="downloaded {{.Downloads}}×, last removed {{iso .RemovedAt}}. open to download it again">removed</span>
     {{end}}
   </td>
   <td class="cell-title">

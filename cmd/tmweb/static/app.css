@@ -283,6 +283,28 @@ th.sortable .sort-arrow {
   color: var(--manual);
 }
 
+/* downloaded before, no longer in rtorrent. quiet, like auto: it is a
+   fact about the past, not a call to action. */
+.badge-removed {
+  background: transparent;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+}
+
+/* download rounds listed in the enqueue dialog, newest first. */
+.history-list {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.history-list li {
+  padding: 0.2rem 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
 .btn-enqueue {
   padding: 0.3rem 0.6rem;
   border: 1px solid var(--border);

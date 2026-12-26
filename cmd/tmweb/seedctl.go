@@ -157,6 +157,30 @@ func (s *Seedctl) GetTorrentStatus(ctx context.Context, hash string) (api.Torren
 	}
 }
 
+// EnqueueHistory calls GET /v1/enqueues?hash=: every download round of one
+// info hash, newest first.
+func (s *Seedctl) EnqueueHistory(ctx context.Context, hash string) ([]api.EnqueueRecord, error) {
+	u := s.base + "/v1/enqueues?hash=" + url.QueryEscape(strings.ToUpper(hash))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("seedctl GET %s: build request: %w", u, err)
+	}
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("seedctl GET %s: %w", u, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("seedctl GET %s: status %d", u, resp.StatusCode)
+	}
+	var out api.EnqueueHistoryResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("seedctl GET %s: decode: %w", u, err)
+	}
+	return out.Rounds, nil
+}
+
 // ListDirs hits GET /v1/dirs?root=<rootName>. Returns the immediate subdir
 // names under the configured root. 404 from seedctl (unknown root) is
 // surfaced as an empty list + nil error so callers can fall through to the

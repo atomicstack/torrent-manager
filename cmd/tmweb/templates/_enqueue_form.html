@@ -14,7 +14,7 @@
     <button type="button" class="btn-cancel"
             hx-on:click="document.getElementById('modal').innerHTML=''">cancel</button>
     <button type="submit" class="btn-enqueue btn-primary"
-            {{- if .Item.Enqueued}} disabled title="already enqueued"{{end}}>confirm</button>
+            {{- if .Item.Enqueued}} disabled title="already enqueued"{{end}}>{{if and (not .Item.Enqueued) .Item.Downloads}}re-enqueue{{else}}confirm{{end}}</button>
   </div>
 </form>
 {{end}}

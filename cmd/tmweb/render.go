@@ -79,6 +79,7 @@ func newRenderer() (*renderer, error) {
 		ParseFS(templatesFS,
 			"templates/_confirm.html",
 			"templates/_torrent_meta.html",
+			"templates/_history.html",
 			"templates/_enqueue_progress.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse confirm: %w", err)
@@ -87,6 +88,7 @@ func newRenderer() (*renderer, error) {
 		ParseFS(templatesFS,
 			"templates/_confirm_norule.html",
 			"templates/_torrent_meta.html",
+			"templates/_history.html",
 			"templates/_enqueue_form.html",
 			"templates/_enqueue_form_row.html",
 			"templates/_enqueue_progress.html")
