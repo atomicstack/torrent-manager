@@ -407,13 +407,22 @@ func processItem(ctx context.Context, cfg Config, hc *http.Client, feedLabel, fe
 		return nil
 	}
 
-	if err := seedctlAdd(ctx, hc, cfg.SeedctlURL, hash, torrentBytes, saveDir); err != nil {
+	added, err := seedctlAdd(ctx, hc, cfg.SeedctlURL, hash, torrentBytes, saveDir)
+	if err != nil {
 		return fmt.Errorf("seedctl add: %w", err)
 	}
-	r.Added++
+	// either way the hash is settled: remember it so later runs short-circuit.
 	if cerr := cfg.Cache.Add(hash, it.Title); cerr != nil {
 		slog.Warn("cache_add_failed", "hash", hash, "err", cerr)
 	}
+	if !added {
+		// seedctl declined: rtorrent already has the torrent, or it was
+		// downloaded before and removed since (only a person re-adds those).
+		r.Skipped++
+		slog.Info("skip_enqueue_declined", "title", it.Title, "hash", hash, "rule", rule.Name)
+		return nil
+	}
+	r.Added++
 	// best-effort: record the parsed-torrent meta on the items row so tmweb
 	// can ship size/contents inline at page load. seedctl already has the
 	// row from the rss upsert tick.
@@ -580,7 +589,10 @@ func postItemMeta(ctx context.Context, hc *http.Client, base string, req api.Ite
 	return nil
 }
 
-func seedctlAdd(ctx context.Context, hc *http.Client, base, hash string, body []byte, saveDir string) error {
+// seedctlAdd posts a .torrent to seedctl. added is false when seedctl
+// answered 200 but did not load it. a body that doesn't decode (a seedctl
+// older than the added field) counts as added, as it always did.
+func seedctlAdd(ctx context.Context, hc *http.Client, base, hash string, body []byte, saveDir string) (added bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", base+"/v1/torrents", bytes.NewReader(body))
@@ -594,11 +606,15 @@ func seedctlAdd(ctx context.Context, hc *http.Client, base, hash string, body []
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New(resp.Status)
+		return false, errors.New(resp.Status)
 	}
-	return nil
+	var out api.AddTorrentResponse
+	if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
+		return true, nil
+	}
+	return out.Added, nil
 }

@@ -855,3 +855,71 @@ func TestRun_SnapshotPublishesRSSDate(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 12, 23, 8, 30, 0, 0, time.UTC).Unix(), snapshot.Items[0].Published)
 	assert.Zero(t, snapshot.Items[1].Published)
 }
+
+// TestRun_RefusedEnqueueIsSkippedNotAdded: seedctl answers added:false when
+// it declines an auto enqueue (the torrent is already loaded, or it was
+// downloaded before and removed since). that is a skip, not an add, and no
+// meta is posted for it.
+func TestRun_RefusedEnqueueIsSkippedNotAdded(t *testing.T) {
+	feedXMLRaw, err := os.ReadFile("../../internal/feed/testdata/valid.xml")
+	require.NoError(t, err)
+	infoBytes, err := bencode.Marshal(metainfo.Info{
+		PieceLength: 16384, Pieces: make([]byte, 20),
+		Name: "Severance.S02E01.1080p.WEB-DL.mkv", Length: 123_456_789,
+	})
+	require.NoError(t, err)
+	torrentBytes, err := bencode.Marshal(metainfo.MetaInfo{InfoBytes: infoBytes})
+	require.NoError(t, err)
+
+	var feedSrvURL string
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".torrent") {
+			_, _ = w.Write(torrentBytes)
+			return
+		}
+		_, _ = w.Write([]byte(strings.ReplaceAll(string(feedXMLRaw),
+			"https://tracker.example/torrent/dl/", feedSrvURL+"/dl/")))
+	}))
+	defer feedSrv.Close()
+	feedSrvURL = feedSrv.URL
+
+	var mu sync.Mutex
+	posts, metaCalls := 0, 0
+	seedctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/torrents/"):
+			http.Error(w, "nf", 404)
+		case r.Method == "POST" && r.URL.Path == "/v1/torrents":
+			posts++
+			_, _ = w.Write([]byte(`{"info_hash":"AABBCCDDEEFF00112233445566778899AABBCCDD","added":false}`))
+		case r.Method == "POST" && r.URL.Path == "/v1/items":
+			w.WriteHeader(200)
+		case r.Method == "POST" && r.URL.Path == "/v1/items/meta":
+			metaCalls++
+			w.WriteHeader(204)
+		default:
+			http.Error(w, "bad", 400)
+		}
+	}))
+	defer seedctl.Close()
+
+	cfg := Config{
+		SeedctlURL: seedctl.URL,
+		Feeds:      []Feed{{Name: "test-feed-a", URL: feedSrv.URL}},
+		Roots:      Roots{TV: "/tv-root"},
+		Shows: []feed.ShowRule{
+			{Name: "severance", Regex: regexp.MustCompile(`(?i)Severance.*1080p`), Category: "tv", Directory: "severance"},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := Run(ctx, cfg, &http.Client{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, posts, "the enqueue was attempted")
+	assert.Zero(t, res.Added)
+	assert.Equal(t, 1, res.Skipped)
+	assert.Zero(t, res.Errors)
+	assert.Zero(t, metaCalls)
+}
