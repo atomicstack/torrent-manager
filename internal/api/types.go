@@ -74,6 +74,12 @@ type ItemRecord struct {
 	// through with no explicit save_dir → rtorrent's default download
 	// dir applied).
 	EnqueueSaveDir string `json:"enqueue_save_dir,omitempty"`
+	// Downloads counts every download round recorded for this info hash,
+	// including the open one. RemovedAt is when seedctl last noticed the
+	// torrent gone from rtorrent; it is only set when the item has been
+	// downloaded before and is not enqueued now.
+	Downloads int   `json:"downloads,omitempty"`
+	RemovedAt int64 `json:"removed_at,omitempty"`
 	// Meta fields are 0 until something has fetched + parsed the .torrent
 	// and called /v1/items/meta. TotalBytes > 0 is the "have meta" signal;
 	// FileCount/DirCount can both be 0 on a single-file torrent.
@@ -140,4 +146,23 @@ type Completion struct {
 // CompletionAckRequest is the body of POST /v1/completions/ack.
 type CompletionAckRequest struct {
 	Hashes []string `json:"hashes"`
+}
+
+// EnqueueRecord is one download round of one info hash: enqueued, maybe
+// completed, and removed once rtorrent no longer has the torrent. RemovedAt
+// is when seedctl noticed the removal, not when it happened.
+type EnqueueRecord struct {
+	ID          int64  `json:"id"`
+	InfoHash    string `json:"info_hash"`
+	SaveDir     string `json:"save_dir,omitempty"`
+	Source      string `json:"source"` // 'auto' | 'manual'
+	EnqueuedAt  int64  `json:"enqueued_at"`
+	CompletedAt int64  `json:"completed_at,omitempty"`
+	RemovedAt   int64  `json:"removed_at,omitempty"`
+}
+
+// EnqueueHistoryResponse is returned by GET /v1/enqueues?hash=, newest
+// round first.
+type EnqueueHistoryResponse struct {
+	Rounds []EnqueueRecord `json:"rounds"`
 }

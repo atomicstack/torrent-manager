@@ -71,6 +71,7 @@ func newHandlerWithHub(c rtorrentClient, items *itemsdb.DB, restartCh chan<- str
 	mux.HandleFunc("POST /v1/items", h.upsertItems)
 	mux.HandleFunc("POST /v1/items/meta", h.setItemMeta)
 	mux.HandleFunc("GET /v1/items/export", h.exportItems)
+	mux.HandleFunc("GET /v1/enqueues", h.enqueueHistory)
 	mux.HandleFunc("GET /v1/completions/stream", h.completionStream)
 	mux.HandleFunc("POST /v1/completions/ack", h.completionAck)
 	mux.HandleFunc("POST /v1/admin/restart", h.adminRestart)
@@ -166,6 +167,23 @@ func (h *handler) postTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", 500)
 		return
 	}
+	// a torrent that was downloaded before and has since been removed is
+	// only ever brought back by a person. tmgr sees the same answer as for
+	// a duplicate and remembers the hash, so it stops asking.
+	source := itemsdb.ParseSource(r.Header.Get(api.HeaderEnqueueSource))
+	if source == itemsdb.SourceAuto && h.items != nil {
+		seen, err := h.items.HasHistory(r.Context(), hash)
+		if err != nil {
+			slog.Error("enqueue history lookup", "hash", hash, "err", err)
+			http.Error(w, "internal", 500)
+			return
+		}
+		if seen {
+			slog.Info("auto_enqueue_refused_downloaded_before", "hash", hash)
+			writeJSON(w, 200, api.AddTorrentResponse{InfoHash: hash, Added: false})
+			return
+		}
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "read body", 400)
@@ -222,7 +240,7 @@ func (h *handler) postTorrent(w http.ResponseWriter, r *http.Request) {
 	if err := h.items.RecordEnqueue(r.Context(), itemsdb.Enqueue{
 		InfoHash:   gotHash,
 		SaveDir:    saveDir,
-		Source:     itemsdb.ParseSource(r.Header.Get(api.HeaderEnqueueSource)),
+		Source:     source,
 		EnqueuedAt: time.Now(),
 	}); err != nil {
 		slog.Warn("record enqueue", "hash", gotHash, "err", err)
@@ -430,6 +448,8 @@ func itemRowsToRecords(in []itemsdb.Item) []api.ItemRecord {
 			Enqueued:       it.Enqueued,
 			EnqueueSource:  string(it.EnqueueSource),
 			EnqueueSaveDir: it.EnqueueSaveDir,
+			Downloads:      it.Downloads,
+			RemovedAt:      it.RemovedAt,
 			TotalBytes:     it.TotalBytes,
 			FileCount:      it.FileCount,
 			DirCount:       it.DirCount,

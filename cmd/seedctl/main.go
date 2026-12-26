@@ -131,6 +131,8 @@ func main() {
 
 	detector := &completionDetector{c: client, items: items, hub: hub, now: time.Now}
 	go detector.run(ctx, completionPollInterval)
+	removals := &removalDetector{c: client, items: items, now: time.Now}
+	go removals.run(ctx, removalPollInterval)
 	go disk.run(ctx, diskPollInterval)
 
 	shouldRestart := false

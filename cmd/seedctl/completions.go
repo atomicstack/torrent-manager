@@ -112,7 +112,7 @@ func (d *completionDetector) checkOnce(ctx context.Context) {
 		switch {
 		case errors.Is(err, rtorrent.ErrNotFound):
 			slog.Info("completion_hash_gone", "hash", h)
-			if err := d.items.MarkGone(ctx, h, d.now()); err != nil {
+			if err := d.items.MarkRemoved(ctx, h, d.now()); err != nil {
 				slog.Error("completion_mark_gone", "hash", h, "err", err)
 			}
 		case err != nil:
