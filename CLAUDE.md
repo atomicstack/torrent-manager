@@ -270,8 +270,11 @@ someone later cleaned up from one that worked.
   a still-open round and inserts a new one; `MarkRemoved` closes one.
 - seedctl's `removalDetector` (`cmd/seedctl/removals.go`) compares open
   rounds with rtorrent's torrent list every 60s and closes a round once its
-  hash has been missing on two consecutive checks. an rtorrent error or an
-  empty listing is ignored. `removed_at` is therefore "when seedctl
+  hash has been missing on two consecutive checks. it also works the other
+  way: a hash with only closed rounds that rtorrent lists again (re-added by
+  hand in rutorrent) gets a new open round, source `manual`, born notified
+  so it is never announced. an rtorrent error or an empty listing is
+  ignored. the completion detector no longer retires missing hashes itself. `removed_at` is therefore "when seedctl
   noticed", not when the torrent was deleted — every round that was already
   stale when this shipped (2026-12-26) carries that date.
 - **auto enqueues are refused for a hash with any earlier round**
@@ -279,6 +282,11 @@ someone later cleaned up from one that worked.
   round two. a hand-rolled `POST /v1/torrents` (e.g. the wedge cure: erase +
   re-post) must send `X-Enqueue-Source: manual`, or it is refused once the
   removal has been noticed.
+- **rollback needs the db backup, not just the old binary**: a seedctl from
+  before this change starts fine against the rebuilt table but its
+  `ON CONFLICT(info_hash)` insert fails, so enqueues load into rtorrent and
+  are silently never recorded. pre-migration backup:
+  `items.db.bak-20261226T203253Z-pre-download-history`.
 - items carry `downloads` (round count) and `removed_at`; rounds are listed
   at `GET /v1/enqueues?hash=`. tmweb shows a "removed" badge, lists the
   rounds in the enqueue dialogs and labels the button "re-enqueue". the ios
