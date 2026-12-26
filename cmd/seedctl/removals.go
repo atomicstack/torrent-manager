@@ -30,7 +30,7 @@ type removalDetector struct {
 	c      rtorrentClient
 	items  *itemsdb.DB
 	now    func() time.Time
-	misses map[string]int // only touched by the run goroutine
+	misses map[int64]int // round id → consecutive misses; run goroutine only
 }
 
 func (d *removalDetector) run(ctx context.Context, interval time.Duration) {
@@ -46,16 +46,24 @@ func (d *removalDetector) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// checkOnce closes the open round of every hash rtorrent has not listed for
-// removalMisses checks in a row. a failed or empty listing is ignored: it
-// means rtorrent is down or still starting, not that everything was deleted.
+// checkOnce reconciles the rounds with rtorrent's torrent list, both ways:
+// an open round whose hash has not been listed for removalMisses checks in a
+// row is closed, and a hash that has only closed rounds but is listed again
+// (re-added by hand, or closed in error) gets a new open round. a failed or
+// empty listing is ignored: it means rtorrent is down or still starting,
+// not that everything was deleted.
 func (d *removalDetector) checkOnce(ctx context.Context) {
-	open, err := d.items.ActiveHashes(ctx)
+	open, err := d.items.OpenRounds(ctx)
 	if err != nil {
 		slog.Error("removal_open_rounds_query", "err", err)
 		return
 	}
-	if len(open) == 0 {
+	closedHashes, err := d.items.ClosedHashes(ctx)
+	if err != nil {
+		slog.Error("removal_closed_hashes_query", "err", err)
+		return
+	}
+	if len(open) == 0 && len(closedHashes) == 0 {
 		d.misses = nil
 		return
 	}
@@ -69,30 +77,45 @@ func (d *removalDetector) checkOnce(ctx context.Context) {
 		return
 	}
 	present := make(map[string]struct{}, len(listed))
+	reopened := 0
 	for _, t := range listed {
-		present[strings.ToUpper(t.Hash)] = struct{}{}
+		hash := strings.ToUpper(t.Hash)
+		present[hash] = struct{}{}
+		if _, ok := closedHashes[hash]; !ok {
+			continue
+		}
+		ok, err := d.items.ReopenIfClosed(ctx, itemsdb.Enqueue{
+			InfoHash: hash, SaveDir: t.Directory, Source: itemsdb.SourceManual, EnqueuedAt: d.now(),
+		})
+		if err != nil {
+			slog.Error("removal_reopen", "hash", hash, "err", err)
+		} else if ok {
+			reopened++
+		}
 	}
-	misses := make(map[string]int)
+	misses := make(map[int64]int)
 	closed := 0
-	for _, h := range open {
-		if _, ok := present[strings.ToUpper(h)]; ok {
+	for _, r := range open {
+		if _, ok := present[strings.ToUpper(r.InfoHash)]; ok {
 			continue
 		}
-		n := d.misses[h] + 1
+		n := d.misses[r.ID] + 1
 		if n < removalMisses {
-			misses[h] = n
+			misses[r.ID] = n
 			continue
 		}
-		if err := d.items.MarkRemoved(ctx, h, d.now()); err != nil {
-			slog.Error("removal_mark_removed", "hash", h, "err", err)
-			misses[h] = n
+		// by id: if this round was replaced since it was read, the round
+		// that replaced it is not the one that went missing.
+		if err := d.items.CloseRound(ctx, r.ID, d.now()); err != nil {
+			slog.Error("removal_close_round", "hash", r.InfoHash, "err", err)
+			misses[r.ID] = n
 			continue
 		}
 		closed++
 	}
 	d.misses = misses
-	if closed > 0 {
-		slog.Info("removal_rounds_closed", "count", closed, "open_rounds", len(open)-closed)
+	if closed > 0 || reopened > 0 {
+		slog.Info("removal_rounds_reconciled", "closed", closed, "reopened", reopened, "open_rounds", len(open)-closed+reopened)
 	}
 }
 

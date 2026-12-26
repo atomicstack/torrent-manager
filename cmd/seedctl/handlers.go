@@ -161,6 +161,19 @@ func (h *handler) postTorrent(w http.ResponseWriter, r *http.Request) {
 	// short-circuit duplicates without reading body — saves ~1 round-trip when the
 	// client neglected to check first.
 	if _, err := h.c.GetStatus(hash); err == nil {
+		// rtorrent has it. if the index believes it was removed (it came
+		// back by another route), record that it is present again so the
+		// ui stops offering to download it.
+		if h.items != nil {
+			if _, err := h.items.ReopenIfClosed(r.Context(), itemsdb.Enqueue{
+				InfoHash:   hash,
+				SaveDir:    r.Header.Get("X-Save-Directory"),
+				Source:     itemsdb.ParseSource(r.Header.Get(api.HeaderEnqueueSource)),
+				EnqueuedAt: time.Now(),
+			}); err != nil {
+				slog.Warn("reopen round", "hash", hash, "err", err)
+			}
+		}
 		writeJSON(w, 200, api.AddTorrentResponse{InfoHash: hash, Added: false})
 		return
 	} else if !errors.Is(err, rtorrent.ErrNotFound) {

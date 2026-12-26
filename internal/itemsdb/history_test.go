@@ -199,3 +199,78 @@ INSERT INTO enqueues (info_hash, save_dir, source, enqueued_at, notified_at) VAL
 	require.NoError(t, err)
 	assert.Len(t, hist, 2)
 }
+
+// a torrent that is back in rtorrent without having come through seedctl
+// (re-added by hand) gets a new round; one that was never downloaded, or
+// that already has an open round, is left alone.
+func TestHistory_ReopenIfClosed(t *testing.T) {
+	ctx := context.Background()
+	db := tmpDB(t)
+	at := time.Unix(1_760_000_000, 0)
+
+	opened, err := db.ReopenIfClosed(ctx, itemsdb.Enqueue{InfoHash: "NEVER", SaveDir: "/t/n", Source: itemsdb.SourceManual, EnqueuedAt: at})
+	require.NoError(t, err)
+	assert.False(t, opened, "no history: not ours to track")
+
+	recordEnqueue(t, db, histHash, "/t/one")
+	opened, err = db.ReopenIfClosed(ctx, itemsdb.Enqueue{InfoHash: histHash, SaveDir: "/t/x", Source: itemsdb.SourceManual, EnqueuedAt: at})
+	require.NoError(t, err)
+	assert.False(t, opened, "already open")
+
+	require.NoError(t, db.MarkRemoved(ctx, histHash, at))
+	opened, err = db.ReopenIfClosed(ctx, itemsdb.Enqueue{InfoHash: histHash, SaveDir: "/t/two", Source: itemsdb.SourceManual, EnqueuedAt: at.Add(time.Hour)})
+	require.NoError(t, err)
+	assert.True(t, opened)
+
+	hist, err := db.History(ctx, histHash)
+	require.NoError(t, err)
+	require.Len(t, hist, 2)
+	assert.Equal(t, "/t/two", hist[0].SaveDir)
+	assert.True(t, hist[0].RemovedAt.IsZero())
+	pending, err := db.PendingCompletionChecks(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, pending, "a round seedctl did not start is not announced")
+}
+
+// closing is by round, so a removal observed for an old round can never
+// close the round that replaced it in the meantime.
+func TestHistory_CloseRoundIsPerRound(t *testing.T) {
+	ctx := context.Background()
+	db := tmpDB(t)
+	recordEnqueue(t, db, histHash, "/t/one")
+	rounds, err := db.OpenRounds(ctx)
+	require.NoError(t, err)
+	require.Len(t, rounds, 1)
+	stale := rounds[0]
+	assert.Equal(t, histHash, stale.InfoHash)
+
+	recordEnqueue(t, db, histHash, "/t/two") // closes stale, opens a new round
+	require.NoError(t, db.CloseRound(ctx, stale.ID, time.Now()))
+
+	hist, err := db.History(ctx, histHash)
+	require.NoError(t, err)
+	require.Len(t, hist, 2)
+	assert.True(t, hist[0].RemovedAt.IsZero(), "the new round stays open")
+}
+
+// acking a later round must not rewrite when an earlier one was announced.
+func TestHistory_AckLeavesEarlierRoundsAlone(t *testing.T) {
+	ctx := context.Background()
+	db := tmpDB(t)
+	t1, t2 := time.Unix(1_000, 0), time.Unix(2_000, 0)
+	recordEnqueue(t, db, histHash, "/t/one")
+	_, err := db.MarkCompleted(ctx, histHash, "x", t1)
+	require.NoError(t, err)
+	require.NoError(t, db.AckCompletions(ctx, []string{histHash}, t1))
+	require.NoError(t, db.MarkRemoved(ctx, histHash, t1))
+	recordEnqueue(t, db, histHash, "/t/two")
+	_, err = db.MarkCompleted(ctx, histHash, "x", t2)
+	require.NoError(t, err)
+	require.NoError(t, db.AckCompletions(ctx, []string{histHash}, t2))
+
+	hist, err := db.History(ctx, histHash)
+	require.NoError(t, err)
+	require.Len(t, hist, 2)
+	assert.Equal(t, t1.Unix(), hist[1].NotifiedAt.Unix())
+	assert.Equal(t, t2.Unix(), hist[0].NotifiedAt.Unix())
+}

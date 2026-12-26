@@ -99,8 +99,8 @@ func (d *completionDetector) run(ctx context.Context, interval time.Duration) {
 }
 
 // checkOnce asks rtorrent about every unfinished enqueue. completed ones are
-// recorded and broadcast; hashes rtorrent no longer has are retired without
-// an announcement; any other error leaves the row for the next tick.
+// recorded and broadcast; anything else, including a hash rtorrent does not
+// know (the removal detector retires those), is left for the next tick.
 func (d *completionDetector) checkOnce(ctx context.Context) {
 	hashes, err := d.items.PendingCompletionChecks(ctx)
 	if err != nil {
@@ -111,10 +111,10 @@ func (d *completionDetector) checkOnce(ctx context.Context) {
 		st, err := d.c.GetStatus(h)
 		switch {
 		case errors.Is(err, rtorrent.ErrNotFound):
-			slog.Info("completion_hash_gone", "hash", h)
-			if err := d.items.MarkRemoved(ctx, h, d.now()); err != nil {
-				slog.Error("completion_mark_gone", "hash", h, "err", err)
-			}
+			// left pending: the removal detector closes the round once
+			// the hash has been missing from two full listings, which a
+			// single not-found answer here is too weak to decide.
+			slog.Debug("completion_hash_missing", "hash", h)
 		case err != nil:
 			slog.Warn("completion_status", "hash", h, "err", err)
 		case st.Complete:

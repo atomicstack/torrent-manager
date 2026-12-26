@@ -74,7 +74,8 @@ func TestDetector_CheckOnce(t *testing.T) {
 	}
 	pending, err := db.PendingCompletionChecks(ctx)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"BUSY", "ERR"}, pending, "done + gone retired; busy + transient error retried")
+	assert.ElementsMatch(t, []string{"BUSY", "ERR", "GONE"}, pending,
+		"done retired; busy + transient error retried; a missing hash is left for the removal detector")
 	unacked, err := db.UnnotifiedCompletions(ctx)
 	require.NoError(t, err)
 	require.Len(t, unacked, 1)

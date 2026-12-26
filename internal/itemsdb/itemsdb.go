@@ -76,11 +76,13 @@ func ParseSource(s string) Source {
 // Enqueue is one row of the enqueues history table: one download round of
 // one info_hash. A round is open (the torrent is in rtorrent) while
 // RemovedAt is zero; at most one round per hash is open at a time.
-// ID, CompletedAt and RemovedAt are read-only: RecordEnqueue ignores them.
+// ID, CompletedAt, RemovedAt and NotifiedAt are read-only: RecordEnqueue
+// ignores them.
 type Enqueue struct {
 	ID          int64
 	CompletedAt time.Time // zero until the download finished
 	RemovedAt   time.Time // zero while rtorrent still has the torrent
+	NotifiedAt  time.Time // zero until announced (or retired unannounced)
 	InfoHash   string
 	FeedName   string
 	GUID       string
@@ -665,6 +667,84 @@ func (d *DB) MarkRemoved(ctx context.Context, hash string, at time.Time) error {
 	return err
 }
 
+// CloseRound closes one round by id. Unlike MarkRemoved it can never close
+// a newer round of the same hash, so it is what a caller uses when it
+// observed a specific round going missing a while ago.
+func (d *DB) CloseRound(ctx context.Context, id int64, at time.Time) error {
+	_, err := d.db.ExecContext(ctx, `
+UPDATE enqueues
+SET removed_at  = ?,
+    notified_at = CASE WHEN completed_at IS NULL THEN COALESCE(notified_at, ?) ELSE notified_at END
+WHERE id = ? AND removed_at IS NULL`, at.Unix(), at.Unix(), id)
+	return err
+}
+
+// ReopenIfClosed starts a new round for a hash that has history but no open
+// round: the torrent is in rtorrent again without having been enqueued
+// through seedctl (re-added by hand), or its round was closed in error. The
+// round is born notified, so it is never announced: seedctl did not start
+// it and cannot tell whether it just finished. It reports whether a round
+// was opened; a hash with no history is not tracked.
+func (d *DB) ReopenIfClosed(ctx context.Context, e Enqueue) (bool, error) {
+	res, err := d.db.ExecContext(ctx, `
+INSERT INTO enqueues (info_hash, feed_name, guid, title, save_dir, source, enqueued_at, notified_at)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?
+WHERE EXISTS (SELECT 1 FROM enqueues WHERE info_hash = ?)
+  AND NOT EXISTS (SELECT 1 FROM enqueues WHERE info_hash = ? AND removed_at IS NULL)`,
+		e.InfoHash, e.FeedName, e.GUID, e.Title, e.SaveDir, e.Source, e.EnqueuedAt.Unix(), e.EnqueuedAt.Unix(),
+		e.InfoHash, e.InfoHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// OpenRound identifies one open round.
+type OpenRound struct {
+	ID       int64
+	InfoHash string
+}
+
+// OpenRounds returns every open round.
+func (d *DB) OpenRounds(ctx context.Context) ([]OpenRound, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT id, info_hash FROM enqueues WHERE removed_at IS NULL ORDER BY info_hash`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OpenRound
+	for rows.Next() {
+		var r OpenRound
+		if err := rows.Scan(&r.ID, &r.InfoHash); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ClosedHashes returns the hashes that have history but no open round.
+func (d *DB) ClosedHashes(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := d.db.QueryContext(ctx, `
+SELECT DISTINCT info_hash FROM enqueues e
+WHERE NOT EXISTS (SELECT 1 FROM enqueues o WHERE o.info_hash = e.info_hash AND o.removed_at IS NULL)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out[h] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 // ActiveHashes returns the info hashes that have an open round.
 func (d *DB) ActiveHashes(ctx context.Context) ([]string, error) {
 	rows, err := d.db.QueryContext(ctx,
@@ -692,14 +772,15 @@ func (d *DB) HasHistory(ctx context.Context, hash string) (bool, error) {
 	return n == 1, err
 }
 
-// History returns every round recorded for hash, newest first.
+// History returns every round recorded for hash: the open round first (it
+// is the current one whatever its timestamps say), then newest first.
 func (d *DB) History(ctx context.Context, hash string) ([]Enqueue, error) {
 	rows, err := d.db.QueryContext(ctx, `
 SELECT id, info_hash, COALESCE(feed_name, ''), COALESCE(guid, ''), COALESCE(title, ''),
        COALESCE(save_dir, ''), source, enqueued_at,
-       COALESCE(completed_at, 0), COALESCE(removed_at, 0)
+       COALESCE(completed_at, 0), COALESCE(removed_at, 0), COALESCE(notified_at, 0)
 FROM enqueues WHERE info_hash = ?
-ORDER BY enqueued_at DESC, id DESC`, hash)
+ORDER BY (removed_at IS NULL) DESC, enqueued_at DESC, id DESC`, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -707,10 +788,13 @@ ORDER BY enqueued_at DESC, id DESC`, hash)
 	var out []Enqueue
 	for rows.Next() {
 		var e Enqueue
-		var enqueued, completed, removed int64
+		var enqueued, completed, removed, notified int64
 		if err := rows.Scan(&e.ID, &e.InfoHash, &e.FeedName, &e.GUID, &e.Title,
-			&e.SaveDir, &e.Source, &enqueued, &completed, &removed); err != nil {
+			&e.SaveDir, &e.Source, &enqueued, &completed, &removed, &notified); err != nil {
 			return nil, err
+		}
+		if notified != 0 {
+			e.NotifiedAt = time.Unix(notified, 0)
 		}
 		e.EnqueuedAt = time.Unix(enqueued, 0)
 		if completed != 0 {

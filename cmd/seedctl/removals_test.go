@@ -180,3 +180,57 @@ func TestEnqueueHistoryRoute(t *testing.T) {
 	assert.Equal(t, 2, items.Items[0].Downloads)
 	assert.Equal(t, t0.Add(4*time.Hour).Unix(), items.Items[0].RemovedAt)
 }
+
+// a torrent seedctl believes removed that is listed by rtorrent again (it
+// was re-added by hand in rutorrent) gets a new open round, so the ui stops
+// offering to download it.
+func TestRemovalDetector_ReopensWhatIsBackInRtorrent(t *testing.T) {
+	ctx := context.Background()
+	db := completionsDB(t, "BACK", "KEEP")
+	require.NoError(t, db.MarkRemoved(ctx, "BACK", time.Unix(1_000, 0)))
+	at := time.Unix(1_760_000_000, 0)
+	d := &removalDetector{c: listStub(func() ([]rtorrent.TorrentMetadata, error) {
+		return []rtorrent.TorrentMetadata{
+			{Hash: "KEEP"}, {Hash: "BACK", Directory: "/t/movies/back"}, {Hash: "STRANGER", Directory: "/t/x"},
+		}, nil
+	}), items: db, now: func() time.Time { return at }}
+	d.checkOnce(ctx)
+
+	hist, err := db.History(ctx, "BACK")
+	require.NoError(t, err)
+	require.Len(t, hist, 2)
+	assert.True(t, hist[0].RemovedAt.IsZero())
+	assert.Equal(t, "/t/movies/back", hist[0].SaveDir)
+	assert.Equal(t, itemsdb.SourceManual, hist[0].Source)
+	assert.Equal(t, at.Unix(), hist[0].EnqueuedAt.Unix())
+
+	stranger, err := db.History(ctx, "STRANGER")
+	require.NoError(t, err)
+	assert.Empty(t, stranger, "torrents seedctl never enqueued stay untracked")
+	d.checkOnce(ctx)
+	hist, err = db.History(ctx, "BACK")
+	require.NoError(t, err)
+	assert.Len(t, hist, 2, "idempotent")
+}
+
+// re-enqueueing something rtorrent already has, while seedctl thinks it was
+// removed, records the round instead of answering "nothing to do" forever.
+func TestPostTorrent_PresentButClosedRoundIsReopened(t *testing.T) {
+	ctx := context.Background()
+	hash := "DEADBEEF" + strings.Repeat("0", 32)
+	db := completionsDB(t, hash)
+	require.NoError(t, db.MarkRemoved(ctx, hash, time.Now()))
+	h := newHandler(&stubClient{
+		status: func(string) (api.TorrentStatus, error) { return api.TorrentStatus{InfoHash: hash}, nil },
+		load:   func([]byte, string, string) (string, error) { t.Fatal("must not load"); return "", nil },
+	}, db, nil, nil)
+
+	out := postTorrentAs(t, h, hash, api.EnqueueSourceManual)
+	assert.False(t, out.Added)
+	rows, _, err := db.List(ctx, itemsdb.ListQuery{EnqueuedFilter: itemsdb.FilterEnqueued, InfoHash: hash, Limit: 5})
+	require.NoError(t, err)
+	_ = rows
+	active, err := db.ActiveHashes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{hash}, active)
+}

@@ -17,7 +17,7 @@ import (
 //	notified  notified_at set                       → done
 //
 // a hash that vanished from rtorrent before finishing jumps straight to
-// notified (MarkRemoved) without ever being announced. all of this applies
+// notified (when its round is closed) without ever being announced. all of this applies
 // to the hash's open round; closed rounds are history.
 
 // PendingCompletionChecks returns the hashes seedctl should ask rtorrent about.
@@ -79,7 +79,7 @@ func (d *DB) AckCompletions(ctx context.Context, hashes []string, at time.Time) 
 	}
 	_, err := d.db.ExecContext(ctx, `
 UPDATE enqueues SET notified_at = ?
-WHERE completed_at IS NOT NULL AND info_hash IN (?`+strings.Repeat(",?", len(hashes)-1)+`)`, args...)
+WHERE completed_at IS NOT NULL AND notified_at IS NULL AND info_hash IN (?`+strings.Repeat(",?", len(hashes)-1)+`)`, args...)
 	return err
 }
 
