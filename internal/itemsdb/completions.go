@@ -17,12 +17,13 @@ import (
 //	notified  notified_at set                       → done
 //
 // a hash that vanished from rtorrent before finishing jumps straight to
-// notified (MarkGone) without ever being announced.
+// notified (MarkRemoved) without ever being announced. all of this applies
+// to the hash's open round; closed rounds are history.
 
 // PendingCompletionChecks returns the hashes seedctl should ask rtorrent about.
 func (d *DB) PendingCompletionChecks(ctx context.Context) ([]string, error) {
 	rows, err := d.db.QueryContext(ctx,
-		`SELECT info_hash FROM enqueues WHERE completed_at IS NULL AND notified_at IS NULL ORDER BY enqueued_at`)
+		`SELECT info_hash FROM enqueues WHERE completed_at IS NULL AND notified_at IS NULL AND removed_at IS NULL ORDER BY enqueued_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +43,7 @@ func (d *DB) PendingCompletionChecks(ctx context.Context) ([]string, error) {
 // completion as it will be streamed.
 func (d *DB) MarkCompleted(ctx context.Context, hash, name string, at time.Time) (api.Completion, error) {
 	res, err := d.db.ExecContext(ctx,
-		`UPDATE enqueues SET completed_at = ?, torrent_name = ? WHERE info_hash = ?`,
+		`UPDATE enqueues SET completed_at = ?, torrent_name = ? WHERE info_hash = ? AND removed_at IS NULL`,
 		at.Unix(), name, hash)
 	if err != nil {
 		return api.Completion{}, err
@@ -50,7 +51,7 @@ func (d *DB) MarkCompleted(ctx context.Context, hash, name string, at time.Time)
 	if n, _ := res.RowsAffected(); n == 0 {
 		return api.Completion{}, fmt.Errorf("mark completed %s: no enqueues row", hash)
 	}
-	cs, err := d.completions(ctx, `e.info_hash = ?`, hash)
+	cs, err := d.completions(ctx, `e.info_hash = ? AND e.removed_at IS NULL`, hash)
 	if err != nil {
 		return api.Completion{}, err
 	}
@@ -58,13 +59,6 @@ func (d *DB) MarkCompleted(ctx context.Context, hash, name string, at time.Time)
 		return api.Completion{}, fmt.Errorf("mark completed %s: row vanished", hash)
 	}
 	return cs[0], nil
-}
-
-// MarkGone retires a hash rtorrent no longer knows about, without announcing it.
-func (d *DB) MarkGone(ctx context.Context, hash string, at time.Time) error {
-	_, err := d.db.ExecContext(ctx,
-		`UPDATE enqueues SET notified_at = ? WHERE info_hash = ?`, at.Unix(), hash)
-	return err
 }
 
 // UnnotifiedCompletions returns completed rows not yet acked, oldest first.

@@ -35,6 +35,11 @@ type Item struct {
 	Enqueued       bool   // populated by List; true if there's a matching row in enqueues
 	EnqueueSource  Source // SourceAuto | SourceManual | '' when Enqueued = false
 	EnqueueSaveDir string // populated by List; the save_dir recorded at enqueue time. empty when Enqueued = false.
+	// Downloads counts every round recorded for this info_hash, open or
+	// closed. RemovedAt is the latest removal (unix seconds) when the item
+	// has history but no open round, else 0.
+	Downloads int
+	RemovedAt int64
 
 	// Meta fields are 0 when no .torrent has been fetched + parsed for this
 	// item yet. Populated by SetMeta from tmgr (auto-enqueue) or tmweb
@@ -68,8 +73,14 @@ func ParseSource(s string) Source {
 	}
 }
 
-// Enqueue is one row of the enqueues history table.
+// Enqueue is one row of the enqueues history table: one download round of
+// one info_hash. A round is open (the torrent is in rtorrent) while
+// RemovedAt is zero; at most one round per hash is open at a time.
+// ID, CompletedAt and RemovedAt are read-only: RecordEnqueue ignores them.
 type Enqueue struct {
+	ID          int64
+	CompletedAt time.Time // zero until the download finished
+	RemovedAt   time.Time // zero while rtorrent still has the torrent
 	InfoHash   string
 	FeedName   string
 	GUID       string
@@ -210,28 +221,82 @@ func runMigrations(sdb *sql.DB) error {
 			}
 		}
 	}
-	// completion tracking columns on enqueues. backfill notified_at on rows
-	// that predate the feature so turning it on doesn't announce the whole
-	// back catalogue. gated on notified_at's absence, so it runs exactly once.
-	var hasNotified int
-	if err := sdb.QueryRow(
-		`SELECT COUNT(*) FROM pragma_table_info('enqueues') WHERE name = 'notified_at'`,
-	).Scan(&hasNotified); err != nil {
-		return fmt.Errorf("probe notified_at column: %w", err)
+	if err := migrateEnqueueRounds(sdb); err != nil {
+		return err
 	}
-	if hasNotified == 0 {
-		for _, stmt := range []string{
-			`ALTER TABLE enqueues ADD COLUMN completed_at INTEGER`,
-			`ALTER TABLE enqueues ADD COLUMN notified_at INTEGER`,
-			`ALTER TABLE enqueues ADD COLUMN torrent_name TEXT`,
-			`UPDATE enqueues SET notified_at = CAST(strftime('%s', 'now') AS INTEGER)`,
-		} {
-			if _, err := sdb.Exec(stmt); err != nil {
-				return fmt.Errorf("migrate enqueues completion columns: %w", err)
-			}
-		}
+	if _, err := sdb.Exec(enqueuesSQL); err != nil {
+		return fmt.Errorf("apply enqueues schema: %w", err)
 	}
 	return nil
+}
+
+// enqueuesSQL is the per-round shape of the enqueues table. It is applied
+// after migrateEnqueueRounds, because its indexes need the removed_at column
+// that a pre-history table lacks.
+const enqueuesSQL = `
+CREATE TABLE IF NOT EXISTS enqueues (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  info_hash    TEXT NOT NULL,
+  feed_name    TEXT, guid TEXT,
+  title        TEXT, save_dir TEXT,
+  source       TEXT NOT NULL,
+  enqueued_at  INTEGER NOT NULL,
+  completed_at INTEGER,
+  notified_at  INTEGER,
+  torrent_name TEXT,
+  removed_at   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS enqueues_open ON enqueues(info_hash) WHERE removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS enqueues_hash ON enqueues(info_hash, enqueued_at);
+`
+
+// migrateEnqueueRounds rebuilds a pre-history enqueues table (info_hash as
+// primary key, one row per torrent forever) into the per-round shape. Every
+// existing row becomes an open round; the removal detector closes the ones
+// rtorrent no longer has. Gated on removed_at's absence, so it runs once.
+func migrateEnqueueRounds(sdb *sql.DB) error {
+	var exists, hasRemoved, hasNotified int
+	if err := sdb.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'enqueues'`,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("probe enqueues table: %w", err)
+	}
+	if exists == 0 {
+		return nil
+	}
+	if err := sdb.QueryRow(`
+SELECT COALESCE(SUM(name = 'removed_at'), 0), COALESCE(SUM(name = 'notified_at'), 0)
+FROM pragma_table_info('enqueues')`).Scan(&hasRemoved, &hasNotified); err != nil {
+		return fmt.Errorf("probe enqueues columns: %w", err)
+	}
+	if hasRemoved > 0 {
+		return nil
+	}
+	// a table older than completion tracking has none of its columns; mark
+	// those rows notified, as that migration always did, so nothing from
+	// the back catalogue is announced.
+	completion := `completed_at, notified_at, torrent_name`
+	if hasNotified == 0 {
+		completion = `NULL, CAST(strftime('%s', 'now') AS INTEGER), NULL`
+	}
+	tx, err := sdb.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`ALTER TABLE enqueues RENAME TO enqueues_v1`,
+		enqueuesSQL,
+		`INSERT INTO enqueues (info_hash, feed_name, guid, title, save_dir, source, enqueued_at, completed_at, notified_at, torrent_name)
+SELECT info_hash, feed_name, guid, title, save_dir, source, enqueued_at, ` + completion + `
+FROM enqueues_v1 ORDER BY enqueued_at, info_hash`,
+		`DROP TABLE enqueues_v1`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate enqueues to rounds: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // Close releases the underlying connection pool.
@@ -277,16 +342,6 @@ CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title ON items BEGIN
   INSERT INTO items_fts(rowid, title) VALUES (new.id, new.title);
 END;
 
-CREATE TABLE IF NOT EXISTS enqueues (
-  info_hash    TEXT PRIMARY KEY,
-  feed_name    TEXT, guid TEXT,
-  title        TEXT, save_dir TEXT,
-  source       TEXT NOT NULL,
-  enqueued_at  INTEGER NOT NULL,
-  completed_at INTEGER,
-  notified_at  INTEGER,
-  torrent_name TEXT
-);
 `
 
 // Upsert inserts items, or updates last_seen_at + mutable fields on conflict.
@@ -425,13 +480,14 @@ func (d *DB) List(ctx context.Context, q ListQuery) ([]Item, int, error) {
 	}
 	switch q.EnqueuedFilter {
 	case FilterUnenqueued:
-		// Default (zero value): hide rows present in `enqueues`. A null
+		// Default (zero value): hide rows with an open round in `enqueues`
+		// (a torrent that was removed again is available). A null
 		// info_hash can't match an enqueues row, so it's kept.
-		where = append(where, "(i.info_hash IS NULL OR NOT EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash))")
+		where = append(where, "(i.info_hash IS NULL OR NOT EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL))")
 	case FilterEnqueued:
-		// Only rows present in `enqueues`. A null info_hash can never
+		// Only rows with an open round in `enqueues`. A null info_hash can never
 		// be enqueued, so it's naturally excluded.
-		where = append(where, "(i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash))")
+		where = append(where, "(i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL))")
 	case FilterAll:
 		// No filter — return both enqueued and not-yet-enqueued rows.
 	}
@@ -454,9 +510,11 @@ SELECT i.id, i.feed_name, i.guid, i.title,
        COALESCE(i.info_hash, ''), COALESCE(i.matched_rule, ''),
        i.first_seen_at, i.last_seen_at, COALESCE(i.published_at, 0),
        COALESCE(i.total_bytes, 0), COALESCE(i.file_count, 0), COALESCE(i.dir_count, 0),
-       CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash) THEN 1 ELSE 0 END AS enqueued,
-       COALESCE((SELECT source FROM enqueues e WHERE e.info_hash = i.info_hash), '') AS enq_source,
-       COALESCE((SELECT save_dir FROM enqueues e WHERE e.info_hash = i.info_hash), '') AS enq_save_dir
+       CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL) THEN 1 ELSE 0 END AS enqueued,
+       COALESCE((SELECT source FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL), '') AS enq_source,
+       COALESCE((SELECT save_dir FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL), '') AS enq_save_dir,
+       (SELECT COUNT(*) FROM enqueues e WHERE e.info_hash = i.info_hash) AS downloads,
+       COALESCE((SELECT MAX(e.removed_at) FROM enqueues e WHERE e.info_hash = i.info_hash), 0) AS removed_at
 FROM items i %s %s ORDER BY %s LIMIT ? OFFSET ?
 `, join, whereSQL, order)
 	args = append(args, q.Limit, q.Offset)
@@ -475,8 +533,12 @@ FROM items i %s %s ORDER BY %s LIMIT ? OFFSET ?
 			&it.InfoHash, &it.MatchedRule,
 			&first, &last, &it.PublishedAt,
 			&it.TotalBytes, &it.FileCount, &it.DirCount,
-			&enqueued, &it.EnqueueSource, &it.EnqueueSaveDir); err != nil {
+			&enqueued, &it.EnqueueSource, &it.EnqueueSaveDir,
+			&it.Downloads, &it.RemovedAt); err != nil {
 			return nil, 0, err
+		}
+		if enqueued == 1 {
+			it.RemovedAt = 0 // an open round means it is not removed
 		}
 		it.FirstSeenAt = time.Unix(first, 0)
 		it.LastSeenAt = time.Unix(last, 0)
@@ -525,7 +587,7 @@ func orderClause(q ListQuery) string {
 		col = "COALESCE(i.published_at, i.first_seen_at)"
 	}
 	if q.SortField == SortEnqueued {
-		col = "(CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash) THEN 1 ELSE 0 END)"
+		col = "(CASE WHEN i.info_hash IS NOT NULL AND EXISTS (SELECT 1 FROM enqueues e WHERE e.info_hash = i.info_hash AND e.removed_at IS NULL) THEN 1 ELSE 0 END)"
 	}
 	// Stable tiebreaker on id so identical sort keys keep a deterministic order.
 	return col + " " + dir + ", i.id ASC"
@@ -566,20 +628,100 @@ func (d *DB) Export(ctx context.Context) ([]Item, error) {
 	return items, err
 }
 
-// RecordEnqueue inserts (or replaces) an enqueues row.
+// RecordEnqueue starts a new download round for e.InfoHash. A round that
+// is still open for the same hash (its removal was not noticed yet) is
+// closed at e.EnqueuedAt first, so earlier rounds are never overwritten.
 func (d *DB) RecordEnqueue(ctx context.Context, e Enqueue) error {
-	_, err := d.db.ExecContext(ctx, `
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, closeRoundSQL, e.EnqueuedAt.Unix(), e.EnqueuedAt.Unix(), e.InfoHash); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO enqueues (info_hash, feed_name, guid, title, save_dir, source, enqueued_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(info_hash) DO UPDATE SET
-  save_dir     = excluded.save_dir,
-  source       = excluded.source,
-  enqueued_at  = excluded.enqueued_at,
-  completed_at = NULL,
-  notified_at  = NULL,
-  torrent_name = NULL
-`, e.InfoHash, e.FeedName, e.GUID, e.Title, e.SaveDir, e.Source, e.EnqueuedAt.Unix())
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		e.InfoHash, e.FeedName, e.GUID, e.Title, e.SaveDir, e.Source, e.EnqueuedAt.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// closeRoundSQL closes the open round of one hash. A round that never
+// finished is also marked notified, so it is never announced; a finished
+// one keeps its place in the completion stream until it is acked.
+const closeRoundSQL = `
+UPDATE enqueues
+SET removed_at  = ?,
+    notified_at = CASE WHEN completed_at IS NULL THEN COALESCE(notified_at, ?) ELSE notified_at END
+WHERE info_hash = ? AND removed_at IS NULL`
+
+// MarkRemoved closes the open round of a hash rtorrent no longer has. It is
+// a no-op when the hash has no open round.
+func (d *DB) MarkRemoved(ctx context.Context, hash string, at time.Time) error {
+	_, err := d.db.ExecContext(ctx, closeRoundSQL, at.Unix(), at.Unix(), hash)
 	return err
+}
+
+// ActiveHashes returns the info hashes that have an open round.
+func (d *DB) ActiveHashes(ctx context.Context) ([]string, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT info_hash FROM enqueues WHERE removed_at IS NULL ORDER BY info_hash`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// HasHistory reports whether hash has any round at all, open or closed.
+func (d *DB) HasHistory(ctx context.Context, hash string) (bool, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM enqueues WHERE info_hash = ?)`, hash).Scan(&n)
+	return n == 1, err
+}
+
+// History returns every round recorded for hash, newest first.
+func (d *DB) History(ctx context.Context, hash string) ([]Enqueue, error) {
+	rows, err := d.db.QueryContext(ctx, `
+SELECT id, info_hash, COALESCE(feed_name, ''), COALESCE(guid, ''), COALESCE(title, ''),
+       COALESCE(save_dir, ''), source, enqueued_at,
+       COALESCE(completed_at, 0), COALESCE(removed_at, 0)
+FROM enqueues WHERE info_hash = ?
+ORDER BY enqueued_at DESC, id DESC`, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Enqueue
+	for rows.Next() {
+		var e Enqueue
+		var enqueued, completed, removed int64
+		if err := rows.Scan(&e.ID, &e.InfoHash, &e.FeedName, &e.GUID, &e.Title,
+			&e.SaveDir, &e.Source, &enqueued, &completed, &removed); err != nil {
+			return nil, err
+		}
+		e.EnqueuedAt = time.Unix(enqueued, 0)
+		if completed != 0 {
+			e.CompletedAt = time.Unix(completed, 0)
+		}
+		if removed != 0 {
+			e.RemovedAt = time.Unix(removed, 0)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func nullableString(s string) any {

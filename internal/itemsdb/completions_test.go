@@ -43,7 +43,7 @@ func TestCompletions_Lifecycle(t *testing.T) {
 		InfoHash: "AAAA", Name: "Only.Connect.S20E01.1080p", Title: "Only.Connect.S20E01",
 		SaveDir: "/t/tv/only.connect/season20", FinishedAt: at.Unix(),
 	}, c)
-	require.NoError(t, db.MarkGone(ctx, "CCCC", at))
+	require.NoError(t, db.MarkRemoved(ctx, "CCCC", at))
 
 	pending, err = db.PendingCompletionChecks(ctx)
 	require.NoError(t, err)
